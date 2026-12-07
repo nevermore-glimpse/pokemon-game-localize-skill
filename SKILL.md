@@ -31,10 +31,11 @@ version: 1.0.0
 
 ```bash
 cd "<技能目录>"
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-Windows 用户也可以双击 `install_env.bat`；Linux/macOS 用 `bash install_env.sh`。
+Windows 用户可以直接双击 `install_env.bat`；Linux/macOS 用 `bash install_env.sh`。
+两个脚本都是**先清华、失败自动回官方 PyPI**，不用手动换源。
 
 直接运行根目录的 `pkmn.py`；它会先检查 Python 版本与依赖，缺什么会打印安装命令。
 如果放了可选的便携环境 `runtime/python/`，启动器会优先用它。

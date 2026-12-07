@@ -66,8 +66,13 @@ def _check_env():
                if importlib.util.find_spec(mod) is None]
     if missing:
         print("✘ 缺少 Python 依赖：%s" % "、".join(missing), file=sys.stderr)
-        print("  在技能目录执行：", file=sys.stderr)
-        print("    python -m pip install -r requirements.txt", file=sys.stderr)
+        print("  在技能目录执行（默认清华源）：", file=sys.stderr)
+        print('    python -m pip install -r "%s" -i '
+              'https://pypi.tuna.tsinghua.edu.cn/simple'
+              % os.path.join(ROOT, "requirements.txt"), file=sys.stderr)
+        script = "install_env.bat" if os.name == "nt" else "install_env.sh"
+        print("  或直接运行：%s（清华失败会自动回官方源）" % script,
+              file=sys.stderr)
         raise SystemExit(2)
 
 

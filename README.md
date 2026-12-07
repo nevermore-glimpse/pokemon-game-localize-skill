@@ -21,14 +21,17 @@ python pkmn.py --help                  # 全部子命令
 
 需要 **Python 3.9+**（Windows 安装时勾选 “Add Python to PATH”）。
 
-```bash
-python -m pip install -r requirements.txt
-```
-
-Windows 可直接双击 `install_env.bat`；Linux/macOS 用：
+Windows 双击 `install_env.bat`；Linux/macOS 用：
 
 ```bash
 bash install_env.sh
+```
+
+安装脚本默认先走**清华镜像**，失败自动回**官方 PyPI**。  
+手动安装时也可以直接用清华源：
+
+```bash
+python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 技能不再内置 Python 环境，仓库因此只有约 23MB。  
