@@ -77,7 +77,7 @@ WHITELIST = {
 # ★ \pn / \PN / \b 已纳入 processor 的通用控制码识别（见
 #   processor._CTRL_PAT），不再需要在这里特殊放行。机制保留，
 #   供以后遇到「游戏自定义、引擎不认识」的写法时手动往里加。
-CTRL_WHITELIST = set()
+CTRL_WHITELIST = {"\\[", "\\TN", "\\TE", "\\TP", "\\m"}   # 本作合法控制码
 # 匹配时按长度降序（长写法优先，避免被短的截胡）
 _CTRL_WL_SORTED = sorted(CTRL_WHITELIST, key=len, reverse=True)
 
