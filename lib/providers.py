@@ -2,6 +2,11 @@
 """
 本地模型服务提供商。
 
+★★★ 禁止在技能流程里使用 ★★★
+本模块只服务旧 GUI 的机翻链路。技能规定译文由当前 agent 模型自己产出，
+agent 不得调用本模块（或任何本地/云端模型端点）代翻；这里仅供工具自身的
+旧设置界面与探测逻辑使用。
+
 统一管理 Ollama / llama.cpp / LM Studio / 自定义 OpenAI 兼容服务：
   · 协议差异：Ollama 走 /api/chat + /api/tags；其余走 OpenAI 兼容 /v1
   · 一键切换：三个本地服务（Ollama / llama.cpp / LM Studio）共用同一套

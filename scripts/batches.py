@@ -95,6 +95,8 @@ def _line_map(data, typ):
 def _instructions(section):
     sec = str(section or "").upper()
     base = ("逐条翻译 items 的 src，把中文写进 dst。\n"
+            "· 译文只能由当前 agent 模型自己写：禁止调用任何机翻接口 / 翻译 API / "
+            "翻译库，也不许转交别的模型代翻。单轮 800–1000 条，超出先分轮次。\n"
             "· 只改 dst，key / src / 条数 / 顺序都不能动。\n"
             "· 控制码（\\n \\c[n] \\v[n] \\PN \\tg[...] <...> &quot; 等）数量、"
             "顺序、位置原样保留；译文绝不新增原文没有的控制码。\n"

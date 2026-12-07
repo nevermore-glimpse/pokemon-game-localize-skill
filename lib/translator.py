@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 翻译客户端 + 批量翻译。
+
+★★★ 禁止在技能流程里使用 ★★★
+本模块是旧 GUI 的机翻链路（调 Ollama / OpenAI 兼容端点）。技能明确规定：
+译文必须由当前 agent 模型自己写，**禁止通过本模块或任何翻译 API 产出译文**。
+agent 侧只走 `pkmn.py batch split / merge` + 手工填 dst，不得 import 本模块。
+
   · 翻译：输出固定 JSON，每行 {"id":N,"text":"译文"}
   · 术语提取（term_extract.py）**就是这条翻译流水线**：名字文件直接走
     正常翻译，翻完由 term_extract 把「原文→译文」并进术语表

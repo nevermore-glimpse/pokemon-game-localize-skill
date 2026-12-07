@@ -1,5 +1,10 @@
 # 句子 / 界面 / 说明文本翻译规程
 
+> **硬性约束（不可变通）**：本文件的译文只能由当前 agent 模型自己逐条写出。
+> 禁止调用任何机翻接口 / 翻译 API / 翻译库（含仓库内 `lib/translator.py`、
+> `lib/providers.py` 与任何本地或云端模型端点），也不许转交给子 agent 代翻。
+> 单轮 800–1000 条，超出必须先分轮次；每轮落盘后再继续。
+
 适用于 `SCRIPT_TEXTS`、`ITEM_DESCRIPTIONS`、`ABILITY_DESCRIPTIONS`、
 `MOVE_DESCRIPTIONS`、`POKEDEX_ENTRIES`、`PHONE_MESSAGES`、
 `TRAINER_SPEECHES_*`、`FRONTIER_*` 等非剧情文本。

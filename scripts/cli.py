@@ -374,6 +374,23 @@ def cmd_batch_status(args):
         print("%-46s %-10s %8d %8d %8d" % (
             os.path.basename(r["file"]), r["type"], r["total"],
             r["filled"], r["pending"]))
+    total = sum(r["total"] for r in rows)
+    filled = sum(r["filled"] for r in rows)
+    pending = total - filled
+    print("-" * 88)
+    print("合计：%d 条，已填 %d，待翻 %d" % (total, filled, pending))
+    if pending:
+        # 硬约束：一轮 800–1000 条，译文由 agent 模型自己产出，禁止机翻接口
+        rounds = max(1, -(-pending // 1000))
+        head, rem = rounds - 1, pending - (rounds - 1) * 1000
+        if rounds == 1:
+            plan = "1 轮 %d 条" % pending
+        elif rem <= 0:
+            plan = "%d 轮，每轮 1000 条" % rounds
+        else:
+            plan = "%d 轮：前 %d 轮各约 1000 条，末轮 %d 条" % (rounds, head, rem)
+        print("轮次：%s（每轮别超 1000 条）" % plan)
+        print("提示：译文必须由当前 agent 模型自己写；禁止 translator/providers/翻译 API。")
     return 0
 
 

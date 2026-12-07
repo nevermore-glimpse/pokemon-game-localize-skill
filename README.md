@@ -3,6 +3,14 @@
 术语库、七世代中文插件、字体、提示词和九步汉化流水线。
 给 agent 用的入口是 `SKILL.md`；给人看的入口是下面三条命令。
 
+## 硬性约束
+
+- **译文只能由使用本技能的 agent 模型自己写。** 不得调用任何机翻接口、
+  翻译 API 或翻译库（包括仓库里的 `lib/translator.py`、`lib/providers.py`——
+  那是旧 GUI 的遗留链路），也不得转交给别的模型/子 agent 代翻。
+- **一轮 800–1000 条。** 待翻条目超过 1000 条必须分多轮，每轮落盘后再继续；
+  `pkmn.py batch status` 会直接给出建议轮次。
+
 ```bash
 python pkmn.py doctor                  # 环境 + 游戏自检（检测到 .rgssad 会自动解包）
 python pkmn.py resources               # 手动解包加密资源

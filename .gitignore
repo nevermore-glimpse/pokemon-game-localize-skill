@@ -7,3 +7,6 @@ lib/.runtime.json
 lib/user_config.json
 .DS_Store
 Thumbs.db
+
+# 本地项目数据（记忆、临时状态）
+.workbuddy/
