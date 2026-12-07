@@ -506,6 +506,12 @@ def cmd_install(args):
 # ================================================================
 # 状态
 # ================================================================
+def cmd_temp(args):
+    game, _st = _common(args)
+    print(CM.temp_dir(game))
+    return 0
+
+
 def cmd_resources(args):
     game, _st = _common(args)
     arcs = RG.find_archives(game)
@@ -582,6 +588,7 @@ def build_parser():
                    help="只检测，不自动解包 RGSS 加密资源")
     sub.add_parser("detect", help="识别引擎版本 / 文本方案 / PBS 版本")
     sub.add_parser("status", help="汉化进度")
+    sub.add_parser("temp", help="创建/打印本技能的临时目录")
 
     rs = sub.add_parser("resources", help="解包 Game.rgssad 等加密资源")
     rs.add_argument("--tool", help="修改版 RPGMakerDecrypter GUI 的路径")
@@ -664,7 +671,7 @@ def main(argv=None):
         "doctor": cmd_doctor, "detect": cmd_detect, "status": cmd_status,
         "extract": cmd_extract, "pbs": cmd_pbs,
         "compile": cmd_compile, "install": cmd_install,
-        "resources": cmd_resources,
+        "resources": cmd_resources, "temp": cmd_temp,
     }
     if args.cmd in table:
         return table[args.cmd](args)

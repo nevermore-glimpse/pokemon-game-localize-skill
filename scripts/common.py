@@ -143,6 +143,57 @@ def state_path(game):
     return os.path.join(state_dir(game), "state.json")
 
 
+# ---------------------------------------------------------------
+# 临时文件
+# ---------------------------------------------------------------
+_TEMP_DIRS = {}
+_TEMP_MARK = ".pkmn_temp"
+
+
+def temp_dir(game, create=True):
+    """取本技能专用临时目录。
+
+    规则：优先 `<工作目录>/temp`；如果 temp 已存在且不是本技能建的，
+    改用 temp1；temp1 也被占用就用 temp2……绝不覆盖/改名已有目录。
+    目录里放一个 `.pkmn_temp` 标记，下次直接复用。
+    """
+    game = os.path.abspath(game)
+    if game in _TEMP_DIRS:
+        return _TEMP_DIRS[game]
+    n = 0
+    while n < 100:
+        name = "temp" if n == 0 else "temp%d" % n
+        p = os.path.join(game, name)
+        if os.path.isdir(p):
+            if os.path.isfile(os.path.join(p, _TEMP_MARK)):
+                _TEMP_DIRS[game] = p
+                return p
+            n += 1
+            continue
+        if os.path.exists(p):
+            n += 1
+            continue
+        if not create:
+            return p
+        try:
+            os.makedirs(p, exist_ok=True)
+            with open(os.path.join(p, _TEMP_MARK), "w",
+                      encoding="utf-8") as f:
+                f.write("pokemon-game-localize temp dir\n")
+        except OSError:
+            n += 1
+            continue
+        _TEMP_DIRS[game] = p
+        return p
+    die("工作目录下找不到可用的 temp 目录：%s" % game)
+
+
+def temp_subdir(game, *parts):
+    p = os.path.join(temp_dir(game), *parts)
+    os.makedirs(p, exist_ok=True)
+    return p
+
+
 def load_state(game):
     return json_read(state_path(game), {}) or {}
 

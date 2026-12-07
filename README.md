@@ -12,6 +12,13 @@ python pkmn.py --help                  # 全部子命令
 
 游戏目录默认取当前工作目录；不在游戏根目录时加 `--game "<游戏目录>"`。
 
+临时文件统一放 `<工作目录>/temp/`；如果 `temp` 已存在，就用 `temp1`，
+再占用就 `temp2`。不覆盖、不改名已有目录。路径用：
+
+```bash
+python pkmn.py temp
+```
+
 加密资源（`.rgssad` / `.rgss2a` / `.rgss3a`）默认用你本机的
 `E:\RPGMakerDecrypter-master\RPGMakerDecrypter-GUI.exe` 解包，
 可用 `--tool` 或环境变量 `PKMN_RPGDECRYPT_EXE` 改路径。

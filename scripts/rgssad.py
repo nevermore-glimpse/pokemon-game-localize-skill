@@ -368,7 +368,7 @@ def extract(game, tool="", output="", overwrite=False, force=False,
             stage = os.path.abspath(output)
             merge = False
         else:
-            base = os.path.join(CM.state_dir(game), "rgssad_extract",
+            base = os.path.join(CM.temp_dir(game), "rgssad",
                                 os.path.splitext(arc["name"])[0])
             stage = base
             merge = True
@@ -421,6 +421,9 @@ def extract(game, tool="", output="", overwrite=False, force=False,
             if not keep:
                 try:
                     shutil.rmtree(stage)
+                    parent = os.path.dirname(stage)
+                    if os.path.isdir(parent) and not os.listdir(parent):
+                        os.rmdir(parent)
                 except OSError:
                     pass
         results.append(rec)
