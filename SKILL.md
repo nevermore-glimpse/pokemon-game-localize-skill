@@ -1,0 +1,418 @@
+---
+name: pokemon-game-localize
+display_name: 宝可梦同人游戏汉化｜提取·术语·剧情·插件·校检·语言包
+display_name_en: Pokémon Fan Game Localization
+description: 把 Pokémon Essentials 同人游戏汉化成简体中文的完整流水线：提取本地化文本与 PBS、建术语缓存并对照 PBS 校验、按角色卡翻译剧情、翻译插件 _INTL 文案、全量校检、编译语言包、按引擎版本/函数指纹植入中文文本处理插件与字体。用户给出游戏目录（或把游戏目录作为工作空间）并说汉化、翻译、术语、剧情文本、EVENT_TEXTS、插件汉化、语言包时使用。
+description_zh: 宝可梦 Essentials 同人游戏汉化九步流水线，自带术语库、插件本体、字体与提示词；需要本机 Python 3.9+。
+agent_created: true
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash
+version: 1.0.0
+---
+
+# 宝可梦同人游戏汉化
+
+这不是「把 txt 丢给模型翻一遍」。是一条可断点续跑的流水线：
+
+**提取 → PBS → 术语 → 剧情/句子 → 插件 → 校检 → 编译 → 装插件字体**
+
+每一步都落盘，随时可以停、可以重跑；缓存命中就不会重复翻。
+
+## 先看这三条红线
+
+1. **键不能改。** 工作单的 `key` / `src` 是回写定位用的，改一个字符就错位。
+2. **控制码不能丢。** `\n` `\c[n]` `\PN` `\tg[Name]` `{1}` `#{…}` 的数量、顺序、位置必须与原文一致。
+   `\tg[Owen]` / `\xn[Owen]` 里的 `Owen` 是资源名，**不翻译**。
+3. **术语先定，再翻句子。** 先翻术语并写进术语表，句子翻译才会自动带上正确译名；
+   反过来做，后面要全量返工。
+
+## 环境
+
+需要本机有 **Python 3.9+**，并安装四个依赖：
+
+```bash
+cd "<技能目录>"
+python -m pip install -r requirements.txt
+```
+
+Windows 用户也可以双击 `install_env.bat`；Linux/macOS 用 `bash install_env.sh`。
+
+直接运行根目录的 `pkmn.py`；它会先检查 Python 版本与依赖，缺什么会打印安装命令。
+如果放了可选的便携环境 `runtime/python/`，启动器会优先用它。
+
+```bash
+# 本技能目录 = SKILL.md 所在目录
+python "<技能目录>/pkmn.py" doctor
+```
+
+`doctor` 会打印：Python、依赖、游戏目录、引擎版本、插件变体、文本方案、PBS 版本族、字体、语言。
+**先跑它**，任何一项报红先修环境，不要硬着头皮往下做。
+
+如果当前工作空间不是游戏根目录，所有命令都加 `--game "<游戏目录>"`。
+游戏根目录的判据：里面有 `Data/`，通常还有 `Game.exe` / `Game.ini`。
+
+---
+
+# 九步流水线
+
+## 第 0 步：认游戏
+
+```bash
+python pkmn.py detect
+python pkmn.py status
+```
+
+确认：
+
+- `essentials.version` / `variant`：v16 / 17.2 / 18.1 / 19.1 / 20.1 / 21.1 / 22 / legacy。
+  读不出版本号时看 `detected_by: fingerprint` 与 `matched`——这是函数指纹认出来的世代。
+- `text_scheme`：`legacy`（单份 `messages.dat`）或 `split`（v21 起 core/game 两份）。
+- `pbs.family`：PBS 提取用哪套解析器。
+- `source_lang`：自动识别的源语言。识别错了就加 `--src-lang 德文`（或英文/法文/西班牙文/意大利文/葡萄牙文/日文）。
+
+## 第 1 步：提取本地化文本
+
+```bash
+python pkmn.py extract
+```
+
+- 旧版 → `Text_chinese/`（每个分段一个 txt）
+- 新版 → `Text_chinese_core/` + `Text_chinese_game/`
+- 另出 `MapInfos.txt`（地图名，编译时写回 `MapInfos.rxdata`）
+
+格式：`[段名]` + 每条两行（原文 / 译文）。**只改第二条**。
+
+## 第 2 步：提取 PBS 到游戏目录
+
+```bash
+python pkmn.py pbs
+```
+
+把 `Data/*.dat` 里的宝可梦 / 形态 / 道具 / 招式 / 特性 / 训练家 / 遭遇 / 地图等
+还原成 `PBS/*.txt`。第 3 步校验术语与描述的对应关系，就靠这份 PBS。
+
+> 游戏本来就有 `PBS/` 的，也会重新导出覆盖；原文件由工具备份。
+> v16–v18 走 legacy 解析器，v19+ 走新版解析器。
+
+## 第 3 步：提取术语缓存 + 句子缓存
+
+### 3.1 术语缓存
+
+```bash
+python pkmn.py terms extract
+python pkmn.py terms verify
+```
+
+输出到 `<游戏>/Text_chinese_cache/*.json`，每个名字文件一份。键的格式：
+
+- 配对类（特性/道具/招式/宝可梦/形态）：`名字:描述`（宝可梦是 `名字:图鉴`）
+- 纯名字类（训练家/地图/地区/缎带…）：`名字`
+
+**`terms extract` 会自动做一次 PBS 校验**：逐个键比对 PBS 里的 `Name ↔ Description`。
+`terms verify` 可随时复跑，报告在 `.pkmn_localize/reports/term_pairs.md`。
+
+出现「描述与 PBS 不一致」说明 PBS 重新导出过或文件不是同一版：
+
+```bash
+python pkmn.py terms fix --dry-run   # 先看要改哪些
+python pkmn.py terms fix             # 按 PBS 纠正右侧，保留已填译文
+```
+
+### 3.2 句子缓存（可先只建，翻完术语后再刷新）
+
+```bash
+python pkmn.py sentences extract
+# 或只处理某些分段
+python pkmn.py sentences extract --only EVENT_TEXTS SCRIPT_TEXTS
+```
+
+名字类与四类描述文件由术语流程管，这里会自动跳过，避免同一批词翻两遍。
+
+## 第 4 步：翻译术语 → 回写 → 检查 → 记入术语表
+
+### 4.1 切批
+
+```bash
+python pkmn.py batch split --size 40
+```
+
+批次在 `.pkmn_localize/batches/`。每批自带：
+
+- `glossary`：本批命中的术语（原文 → 译名）
+- `characters`：剧情批次的角色卡摘要
+- `context`：前文原文 ⇒ 译文
+- `items`：`key` / `src` / `speaker` / 空 `dst`
+
+### 4.2 翻
+
+读批次 JSON，只填 `dst`。术语格式必须是 `名字译文:描述译文`，保留冒号。
+规则见 `assets/prompts/terms.md`。要点：
+
+- 官方已有简中译名一律照用（`glossary` 里通常已经有）。
+- 改版内容按官方命名习惯造词：招式 2–5 字、特性 2–4 字、道具具体名词、宝可梦音意结合。
+- 同词不同类按 `section` 区分：招式 `Psychic`=精神强念，属性 `Psychic`=超能力。
+- 描述用官方说明文风格，不补充设定，不漏条件与数值。
+
+### 4.3 合并 → 回写
+
+```bash
+python pkmn.py batch merge
+python pkmn.py terms writeback
+```
+
+回写会同时写三处：
+
+1. 该文件的翻译缓存 `*_cache.json`
+2. 译文文件 `*_translated.txt`
+3. 术语表 `.pkmn_localize/term_dict.py` 的 AUTO 块（只收名字侧，描述不进术语表）
+
+### 4.4 检查并修正
+
+```bash
+python pkmn.py terms report
+```
+
+报告在 `.pkmn_localize/reports/qa_terms.md`，四类问题：
+
+- `译名为空`：模型/你没填
+- `未翻（回显原文）`：值等于键
+- `译文残留英文`：中文里还有整词英文
+- `同词不同译`：同一原文在一个类别里出现两种译名
+
+修正方式：直接改工作单 JSON 的值 → `terms writeback` → 再 `terms report`，
+直到只剩「已编辑」或 0 问题。**术语表干净了再进第 5 步。**
+
+> 术语表是每个游戏独立的：`<游戏>/.pkmn_localize/term_dict.py`。
+> A 游戏的术语不会污染 B 游戏；内置 `pokemon_terms/` 的八语言官方词库仍然全局可用。
+
+## 第 5 步：翻译句子缓存（剧情文本重点）
+
+### 5.1 先建角色卡（只对 `EVENT_TEXTS`）
+
+```bash
+python pkmn.py chars scan
+python pkmn.py chars init
+```
+
+`chars scan` 从 `EVENT_TEXTS.txt` 里抽说话人（`Name: 台词`、`【Name】`、`\xn[Name]` 等），
+统计台词数并留原文样例。`chars init` 按
+`assets/characters/character_card_template.json` 生成
+`.pkmn_localize/chars/characters.json` 骨架。
+
+**然后由 agent 按模板补全角色卡**（这一步不能省）：
+
+- `importance`：`major`（主角/劲敌/博士/反派）、`supporting`（常驻 NPC）、`minor`（路人）。
+  `chars scan` 已按台词数排好，先补 major 与 supporting；minor 可以只写 name_policy 与 tone。
+- `persona.personality`：3–5 个性格词，必须能从原文台词里找到依据。
+- `persona.speech_style`：句长、口癖、称呼、敬语层级、句尾习惯。写具体，不要「温柔善良」。
+- `persona.evidence`：**原文台词逐字引用**，不要放中文。至少 2 条。
+- `translation_rules.name_policy`：人名怎么译（官方译名优先；没有就音译/意译并说明）。
+- `translation_rules.honorific`：德 `Sie/du`、法 `vous/tu`、日 `さん/ちゃん` 等 → 您/你/称呼。
+- `translation_rules.forbidden`：这个角色绝不能出现的词（网络梗、书面腔、OOC 用词）。
+- `translation_rules.tone`：整体语气（口语/古风/粗鲁/客服腔…）。
+
+填完校验：
+
+```bash
+python pkmn.py chars validate
+```
+
+报告里每个「为空」都要补；`evidence` 里出现中文会被判错——证据必须是原文。
+
+### 5.2 提句子 + 切批
+
+```bash
+python pkmn.py sentences extract --only EVENT_TEXTS
+python pkmn.py batch split --size 40
+```
+
+剧情批次的 `characters` 会自动带上本批说话人的角色卡摘要；
+`context` 是同一文件里紧邻的前 6 条（原文 ⇒ 译文）。第一句没有上文，
+后续批次会接上前一批已翻好的句子。
+
+### 5.3 翻剧情
+
+规则见 `assets/prompts/event_texts.md`。核心：
+
+1. 看 `speaker` → 调角色卡 → 确定口吻、称呼、句长。
+2. 看 `context` → 接指代、话轮、情绪。
+3. 先理解这场戏在干什么，再用中文口语重写，不保留原文语序。
+4. 每句都对应 `EVENT_TEXTS.txt` 里的固定位置；`key` 就是位置，`line` 是行号，
+   不要合并/拆分条目。
+5. 不要翻译腔，不要 AI 味：不堆四字成语、不每句都礼貌、不给所有角色同一种腔调。
+6. 控制码与说话人标签原样保留。
+
+非剧情句子（道具说明、图鉴、界面、电话）按 `assets/prompts/sentences.md`：
+说明文用官方书面语，界面文案要短，数字与条件不能错。
+
+### 5.4 合并 → 回写 → 检查
+
+```bash
+python pkmn.py batch merge
+python pkmn.py sentences writeback
+python pkmn.py qa text
+```
+
+`qa text` 会逐文件查：行数错位、疑似未翻、控制码/标签/占位符不匹配、标点结构。
+报告在 `.pkmn_localize/reports/qa_text.md`。
+
+- **行数错位**最优先修：说明译文混入真实换行，整份文件的行号都错位了。
+  删掉该 `*_translated.txt` 重新 `sentences writeback`。
+- 控制码问题逐条对照原文补回，不要删原文的控制码。
+- 疑似未翻译：重译该条；专有名词可保留，但整句必须是中文。
+
+## 第 6 步：插件解包 → 翻外文 → 校检
+
+```bash
+python pkmn.py plugin extract     # 有容器会先解包到 Plugins-p/
+```
+
+会扫 `Plugins-p/` 与游戏自带 `Plugins/` 下所有 `.rb`，提取
+`_INTL("…")` / `_ISPRINTF("…")` 里的自然语言，写到
+`.pkmn_localize/plugin/work/*.json`。注释、资源路径、动态插值、纯占位符自动跳过。
+
+翻译规则见 `assets/prompts/plugin.md`。只改 `items` 的值，键不动。
+
+```bash
+python pkmn.py batch split --size 30      # 插件批次也会生成
+# 翻完
+python pkmn.py batch merge
+python pkmn.py plugin apply               # 写回 .rb + 编译回 PluginScripts.rxdata
+python pkmn.py plugin check
+```
+
+`plugin apply` 会自动备份 `.rb` 与容器；已有容器时编译回
+`Data/PluginScripts.rxdata`。`plugin check` 报告仍含拉丁字母的 `_INTL` 字符串与
+控制码数量不一致的条目。
+
+> 只翻了插件、没编译回容器 = 游戏里看不到变化。`plugin apply` 已包含编译；
+> 手工改过 `.rb` 的话再跑一次 `plugin compile`。
+
+## 第 7 步：全量校检
+
+```bash
+python pkmn.py qa all
+```
+
+五项一起跑：
+
+| 项目 | 查什么 | 报告 |
+| --- | --- | --- |
+| 文本 | 行数错位、漏翻、控制码、标点 | `qa_text.md` |
+| 术语 | 空译名、回显原文、残留英文、同词不同译 | `qa_terms.md` |
+| 一致性 | 原文命中术语但译文没用既定译名 | `qa_consistency.md` |
+| 错位嗅探 | 多条原文共用同一译文、译文等于别的原文 | `qa_shift.md` |
+| 插件 | 未翻 `_INTL`、控制码不一致 | `qa_plugin.md` |
+
+总表：`.pkmn_localize/reports/qa_full.md`。修复顺序与手法见
+`assets/prompts/qa_fix.md`：**行数错位 → 控制码 → 漏翻 → 术语不一致 → 风格**。
+
+修完必须复跑，直到总表只剩可接受的误报（专有名词、原文本来保留的英文）。
+
+## 第 8 步：编译语言包 + 加入中文语言
+
+```bash
+python pkmn.py compile
+```
+
+- 只编译 `*_translated.txt`；没有译文的源文件才回退编译源文件。
+- 新版（v21+）：`messages_chinese_core.dat` + `messages_chinese_game.dat`。
+- 旧版：`Data/Chinese.dat`（按 `Settings::LANGUAGES` 里中文那条定名）。
+- 默认把中文写进 `Settings` 的 `LANGUAGES`（已有中文条目不重复加）。
+- 地图名单独写回 `Data/MapInfos.rxdata`。
+
+不想动语言表就加 `--no-language`。
+
+## 第 9 步：按引擎版本 / 函数指纹装中文字体与文本处理插件
+
+```bash
+python pkmn.py install
+# 想换字体：
+python pkmn.py install --font "D:/fonts/思源黑体.ttf"
+```
+
+- 先读 `Essentials::VERSION`；读不出来按**函数指纹**对内置基准（v16–v22）认世代。
+- 按世代选对应插件本体：16 / 17.2 / 18.1 / 19.1 / 20.1 / 21.1 / 22。
+- 有插件系统 + `Plugins/` → 复制到 `Plugins/chinese text manager/` 并编译
+  `Data/PluginScripts.rxdata`。
+- 没有插件系统 / 没有 `Plugins/` → 把插件拼成脚本插到 `Main` 之前
+  （解包游戏写 `Data/Scripts/`，否则改 `Scripts.rxdata`）。
+- 字体复制到 `Fonts/`，写进插件设置，并同步改引擎脚本里的字体定义。
+- 默认字体：`lib/萝莉体.ttf`（族名 `Lolita`）。
+
+完成后进游戏确认：中文能显示、不炸字、对话框自动换行正常。
+
+---
+
+# 断点续跑
+
+所有状态都在 `<游戏>/.pkmn_localize/`：
+
+```
+.pkmn_localize/
+├── state.json            源语言 / 文本目录 / PBS 版本族
+├── term_dict.py          本游戏术语表（AUTO 块累积）
+├── chars/
+│   ├── speakers.json     说话人统计
+│   └── characters.json   角色卡
+├── plugin/work/          插件 _INTL 工作单
+├── batches/              当前批次（每次 split 会清空重建）
+└── reports/              所有校检报告
+```
+
+翻译缓存与译文文件仍在游戏目录（与工具原生布局一致）：
+
+```
+Text_chinese_game/
+├── EVENT_TEXTS.txt
+├── EVENT_TEXTS_translated.txt
+└── 翻译中间文件/
+    ├── EVENT_TEXTS_cache.json
+    └── EVENT_TEXTS_translated_report.txt
+Text_chinese_cache/        ← 手工翻译工作单
+```
+
+换机器 / 中断后继续：
+
+```bash
+python pkmn.py status
+python pkmn.py terms extract      # 缓存命中，不会重翻
+python pkmn.py sentences extract
+python pkmn.py batch split
+```
+
+`batch split` 只为「`dst` 还是空」的条目建批，已翻的不会重复出现。
+
+# 文件地图
+
+| 路径 | 用途 |
+| --- | --- |
+| `pkmn.py` | 启动器（检查 Python 3.9+ 与依赖） |
+| `runtime/` | 可选便携环境（默认不附带，用户自行放置） |
+| `lib/` | 工具本体、术语库、插件本体、字体、提示词 |
+| `lib/pokemon_terms/` | 八语言官方术语（含 de/en/fr/es/it/ja/ko） |
+| `lib/scripts/chinese text manager*/` | 七个世代的中文文本处理插件 |
+| `lib/scripts/essentials_base/` | v16–v22 函数指纹基准 |
+| `lib/萝莉体.ttf` | 默认中文字体 |
+| `scripts/` | 本技能的命令行实现 |
+| `assets/prompts/` | 分类翻译规程 |
+| `assets/characters/character_card_template.json` | 角色卡模板 |
+
+# 常见坑
+
+- **先翻句子后翻术语**：句子会用到旧的/空的术语表，后面全量返工。顺序不能反。
+- **术语工作单用全角冒号**：工具已兼容 `:` 与 `：`，但仍建议半角；描述里的冒号只认第一个。
+- **剧情文本按条目合并/拆分**：`key` 与文件行号绑定，合并就错位。
+- **把 `\tg[Owen]` 翻成 `\tg[欧文]`**：游戏找不到立绘/名字框资源。
+- **插件只改 `.rb` 不编译回容器**：游戏读的是 `PluginScripts.rxdata`，改了等于没改。
+- **`plugin check` 剩很多英文**：先确认这些是不是资源路径/作者名/版本号，是就白名单，不是就补翻。
+- **v16 读不出版本号**：正常。看 `detect` 的 `detected_by=fingerprint`，不要手动改成 v22。
+- **语言包编译后游戏没变化**：检查 `Settings::LANGUAGES` 里中文那条的文件名是否与实际 `.dat` 一致；
+  旧版必须写 `Chinese.dat`（带后缀），新版写片段 `chinese`。
+
+# 质量底线
+
+- 术语表 0 问题，才进剧情。
+- 剧情每条都有译文，控制码 0 缺失。
+- 角色卡里 major / supporting 全部有 `speech_style`、`name_policy`、`evidence`。
+- 全量校检只剩「专有名词保留原文」这类可接受项。
+- 编译后进游戏实机看一段剧情：像中文、像这个角色说的话，不像翻译。

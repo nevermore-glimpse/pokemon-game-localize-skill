@@ -1,0 +1,52 @@
+# 宝可梦同人游戏汉化技能
+
+术语库、七世代中文插件、字体、提示词和九步汉化流水线。
+给 agent 用的入口是 `SKILL.md`；给人看的入口是下面三条命令。
+
+```bash
+python pkmn.py doctor                  # 环境 + 游戏自检
+python pkmn.py status                  # 汉化进度
+python pkmn.py --help                  # 全部子命令
+```
+
+游戏目录默认取当前工作目录；不在游戏根目录时加 `--game "<游戏目录>"`。
+
+## 安装
+
+需要 **Python 3.9+**（Windows 安装时勾选 “Add Python to PATH”）。
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+Windows 可直接双击 `install_env.bat`；Linux/macOS 用：
+
+```bash
+bash install_env.sh
+```
+
+技能不再内置 Python 环境，仓库因此只有约 23MB。  
+`pkmn.py` 启动时会检查版本与依赖，缺什么会直接打印对应安装命令。
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `pkmn.py` | 启动器，检查 Python 3.9+ 与依赖 |
+| `lib/` | 工具本体、术语库、插件本体、字体、提示词、参考译文 |
+| `scripts/` | 命令行实现 |
+| `assets/prompts/` | 分类翻译规程 |
+| `assets/characters/` | 角色卡模板 |
+| `references/` | 格式与角色卡说明 |
+| `runtime/` | 可选便携环境（默认不附带） |
+
+## 可选：便携环境
+
+如果不想动系统 Python，可以自己建一个环境放进 `runtime/python/`：
+
+```bash
+python -m venv runtime/python
+runtime/python/Scripts/python.exe -m pip install -r requirements.txt
+```
+
+之后 `pkmn.py` 会优先使用它。Linux/macOS 路径是 `runtime/python/bin/python`。

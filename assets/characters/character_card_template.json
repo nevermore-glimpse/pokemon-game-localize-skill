@@ -1,0 +1,54 @@
+{
+  "schema_version": "vn-localize-card-v1",
+  "name": "示例角色·原名",
+  "aliases": [ "其他称谓", "昵称", "称号" ],
+  "importance": "major",
+  "oneLiner": "一句话抓住这个人。",
+
+  "persona": {
+    "personality": [ "性格词1", "性格词2", "性格词3" ],
+    "speech_style": "说话风格：敬语/粗口/口癖/语速/句尾习惯，例如「句尾常带『呢』，对长辈用敬语，对同级随意」。",
+    "background": "背景简述，服务于翻译时理解语境，不需要写太长。",
+    "evidence": [
+      "原文台词逐字引用①——永远不翻译",
+      "原文台词逐字引用②——永远不翻译"
+    ]
+  },
+
+  "voice": {
+    "timbre": "声线描述",
+    "pace": "语速：偏快/偏慢/平稳",
+    "accent": "口音或方言倾向"
+  },
+
+  "translation_rules": {
+    "name_policy": "人名译法：音译/意译/保留原名，并说明理由。",
+    "honorific": {
+      "さん": "译法",
+      "ちゃん": "译法",
+      "くん": "译法",
+      "様": "译法"
+    },
+    "tone": "整体语气基调：书面/口语/古风/网络化等。",
+    "forbidden": [ "禁止出现的译法1", "禁止出现的OOC用词2" ],
+    "consistency_notes": "跨角色一致性问题备注，例如『本作所有『先輩』统一译作『学长』』。"
+  },
+
+  "description": "【V2字段】角色综合描述，可整合上面 persona 与 translation_rules 的要点，供 AI 作为 system prompt 使用。",
+  "personality": "【V2字段】性格摘要，字符串形式，逗号分隔。",
+  "scenario": "【V2字段】角色所处场景/故事背景。",
+  "first_mes": "【V2字段】角色首次登场台词（汉化后版本，用于预览校对）。",
+  "mes_example": "【V2字段】示例对话，格式：<START>\n{{user}}: ...\n{{char}}: ...",
+
+  "character_book": {
+    "name": "本作世界书",
+    "entries": [
+      {
+        "keys": [ "触发词1", "触发词2" ],
+        "content": "条目内容：专有名词、设定、称呼规则的统一说明。",
+        "enabled": true,
+        "insertion_order": 1
+      }
+    ]
+  }
+}
