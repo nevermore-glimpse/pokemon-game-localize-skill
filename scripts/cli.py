@@ -31,6 +31,7 @@ import chars as CH  # noqa: E402
 import qa as QA  # noqa: E402
 import terms as TM  # noqa: E402
 import plugin_i18n as PI  # noqa: E402
+import rgssad as RG  # noqa: E402
 
 
 def _print_json(obj):
@@ -63,6 +64,32 @@ def cmd_doctor(args):
             ok = False
             print("  依赖 %-12s 缺失（%s）" % (mod, e))
     print("游戏目录：%s" % game)
+    arcs = RG.find_archives(game)
+    if arcs:
+        print("加密资源：%s" % "、".join(
+            "%s（%.1f MB）" % (a["name"], a["size"] / 1048576.0)
+            for a in arcs))
+        if RG.needs_extract(game):
+            print("  缺少资源目录：%s" % "、".join(RG.missing_resources(game)))
+            if not getattr(args, "no_extract", False):
+                print("  检测到加密归档，开始解包（首次可能较慢）…")
+                rep = RG.extract(game, emit=print)
+                if rep.get("ok"):
+                    for r in rep.get("results") or []:
+                        print("  解包完成：%s，新增 %d 个文件（%s）" % (
+                            os.path.basename(r["archive"]), r["added"],
+                            r["method"]))
+                    still = RG.missing_resources(game)
+                    if still:
+                        print("  归档里没有这些目录，保持原样：%s"
+                              % "、".join(still))
+                else:
+                    print("  ✘ 解包失败：%s" % rep.get("error"))
+                    print("    可手动跑：pkmn.py resources --game \"%s\"" % game)
+            else:
+                print("  （--no-extract：跳过解包）")
+        else:
+            print("  关键资源目录已存在，跳过解包")
     print("术语表：%s（%d 条）" % (config.TERM_FILE,
                                   len(getattr(PR, "_TERM_SINGLE", {}) or {})))
     print("字体：%s" % (config.FONT_FILE if os.path.isfile(config.FONT_FILE)
@@ -98,6 +125,8 @@ def cmd_detect(args):
         "text_scheme": sch,
         "text_dirs": CM.text_dirs(game),
         "pbs": {"family": fam, "reason": why},
+        "rgssad": RG.find_archives(game),
+        "missing_resources": RG.missing_resources(game),
         "term_file": config.TERM_FILE,
     }
     _print_json(out)
@@ -477,6 +506,39 @@ def cmd_install(args):
 # ================================================================
 # 状态
 # ================================================================
+def cmd_resources(args):
+    game, _st = _common(args)
+    arcs = RG.find_archives(game)
+    if not arcs:
+        print("没有 .rgssad / .rgss2a / .rgss3a")
+        return 0
+    print("发现加密归档：")
+    for a in arcs:
+        print("  - %s（%.1f MB）" % (a["name"], a["size"] / 1048576.0))
+    rep = RG.extract(game, tool=args.tool or "", output=args.output or "",
+                     overwrite=args.overwrite, force=args.force,
+                     python_only=args.python_only, keep=args.keep,
+                     emit=print)
+    if not rep.get("ok"):
+        CM.die("解包失败：%s" % rep.get("error"))
+    if rep.get("skipped"):
+        print(rep.get("message") or "已跳过")
+        return 0
+    for r in rep.get("results") or []:
+        if args.output:
+            n = 0
+            for _dp, _dn, fs in os.walk(r["stage"]):
+                n += len(fs)
+            print("完成：%s → %s（%d 个文件，%s，%.1f 秒）" % (
+                os.path.basename(r["archive"]), r["stage"], n,
+                r["method"], r["seconds"]))
+        else:
+            print("完成：%s → 游戏目录（新增 %d / 跳过 %d，%s，%.1f 秒）" % (
+                os.path.basename(r["archive"]), r["added"], r["skipped"],
+                r["method"], r["seconds"]))
+    return 0
+
+
 def cmd_status(args):
     game, _st = _common(args)
     info = PT.detect_plugin_engine(game)
@@ -488,6 +550,11 @@ def cmd_status(args):
         info.get("version") or "读不到", info.get("variant"),
         info.get("source")))
     print("源语言：%s" % config.SOURCE_LANG)
+    arcs = RG.find_archives(game)
+    if arcs:
+        print("加密归档：%s；缺资源：%s" % (
+            "、".join(a["name"] for a in arcs),
+            "、".join(RG.missing_resources(game)) or "无"))
     print("文本目录：%s" % ("、".join(CM.text_dirs(game)) or "未提取"))
     print("工作单：%d 条，已填 %d 条，待翻 %d 条" % (
         total, filled, total - filled))
@@ -510,9 +577,22 @@ def build_parser():
     p.add_argument("--src-lang", help="源语言（英文/德文/法文/西班牙文/…）")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("doctor", help="环境 + 游戏自检")
+    d = sub.add_parser("doctor", help="环境 + 游戏自检（检测到加密资源会自动解包）")
+    d.add_argument("--no-extract", action="store_true",
+                   help="只检测，不自动解包 RGSS 加密资源")
     sub.add_parser("detect", help="识别引擎版本 / 文本方案 / PBS 版本")
     sub.add_parser("status", help="汉化进度")
+
+    rs = sub.add_parser("resources", help="解包 Game.rgssad 等加密资源")
+    rs.add_argument("--tool", help="修改版 RPGMakerDecrypter GUI 的路径")
+    rs.add_argument("--output", help="只解到这个目录，不合并回游戏")
+    rs.add_argument("--python-only", action="store_true",
+                    help="跳过 GUI，只用内置 RGSSAD v1 解包器")
+    rs.add_argument("--overwrite", action="store_true",
+                    help="合并时覆盖游戏里已有的同名文件（默认不覆盖）")
+    rs.add_argument("--force", action="store_true",
+                    help="关键资源目录已存在也重新解包")
+    rs.add_argument("--keep", action="store_true", help="保留临时解包目录")
 
     e = sub.add_parser("extract", help="第 1 步：提取本地化文本")
     e.add_argument("--out", help="输出目录（默认 Text_<语言>/）")
@@ -584,6 +664,7 @@ def main(argv=None):
         "doctor": cmd_doctor, "detect": cmd_detect, "status": cmd_status,
         "extract": cmd_extract, "pbs": cmd_pbs,
         "compile": cmd_compile, "install": cmd_install,
+        "resources": cmd_resources,
     }
     if args.cmd in table:
         return table[args.cmd](args)

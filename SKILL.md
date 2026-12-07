@@ -54,12 +54,37 @@ python "<技能目录>/pkmn.py" doctor
 
 # 九步流水线
 
-## 第 0 步：认游戏
+## 第 0 步：认游戏 + 解开加密资源
 
 ```bash
+python pkmn.py doctor
 python pkmn.py detect
 python pkmn.py status
 ```
+
+`doctor` 会检查游戏根目录有没有 `.rgssad` / `.rgss2a` / `.rgss3a`。
+如果检测到、并且 `Graphics` 或 `Data` 缺失，会**自动调用修改版
+RPGMakerDecrypter GUI** 解包到临时目录，再只把游戏目录里缺的文件补进去；
+已有文件默认不覆盖（避免把改过的 `Data` / `Scripts` 打回旧版本）。
+
+单独跑 / 强制重解：
+
+```bash
+python pkmn.py resources
+python pkmn.py resources --force                 # 资源已存在也重解
+python pkmn.py resources --overwrite             # 覆盖同名文件（会先备份）
+python pkmn.py resources --output D:\extracted   # 只解到指定目录，不合并
+python pkmn.py resources --python-only           # 不用 GUI，内置解包器
+python pkmn.py resources --tool "D:\工具\RPGMakerDecrypter-GUI.exe"
+```
+
+工具路径查找顺序：`--tool` → 环境变量 `PKMN_RPGDECRYPT_EXE` →
+`E:\RPGMakerDecrypter-master\RPGMakerDecrypter-GUI.exe` →
+`<技能>/tools/RPGMakerDecrypter-GUI.exe`。
+
+没有 Windows / 没有 GUI 时，对 XP 的 `.rgssad` 自动退回**内置纯 Python
+解包器**（v1），Linux / Android Termux 也能跑；`.rgss2a` / `.rgss3a`
+仍需要 GUI 工具。
 
 确认：
 
@@ -67,6 +92,7 @@ python pkmn.py status
   读不出版本号时看 `detected_by: fingerprint` 与 `matched`——这是函数指纹认出来的世代。
 - `text_scheme`：`legacy`（单份 `messages.dat`）或 `split`（v21 起 core/game 两份）。
 - `pbs.family`：PBS 提取用哪套解析器。
+- `rgssad` / `missing_resources`：加密归档与还缺哪些资源目录。
 - `source_lang`：自动识别的源语言。识别错了就加 `--src-lang 德文`（或英文/法文/西班牙文/意大利文/葡萄牙文/日文）。
 
 ## 第 1 步：提取本地化文本
@@ -393,7 +419,8 @@ python pkmn.py batch split
 | `lib/scripts/chinese text manager*/` | 七个世代的中文文本处理插件 |
 | `lib/scripts/essentials_base/` | v16–v22 函数指纹基准 |
 | `lib/萝莉体.ttf` | 默认中文字体 |
-| `scripts/` | 本技能的命令行实现 |
+| `scripts/` | 本技能的命令行实现（含 `rgssad.py` 资源解包） |
+| `tools/` | 可选：放修改版 `RPGMakerDecrypter-GUI.exe` |
 | `assets/prompts/` | 分类翻译规程 |
 | `assets/characters/character_card_template.json` | 角色卡模板 |
 
@@ -406,6 +433,12 @@ python pkmn.py batch split
 - **插件只改 `.rb` 不编译回容器**：游戏读的是 `PluginScripts.rxdata`，改了等于没改。
 - **`plugin check` 剩很多英文**：先确认这些是不是资源路径/作者名/版本号，是就白名单，不是就补翻。
 - **v16 读不出版本号**：正常。看 `detect` 的 `detected_by=fingerprint`，不要手动改成 v22。
+- **加密游戏（`.rgssad`）先看 `doctor`**：它会自动解包并只补缺失文件。
+  不要手工把旧资源覆盖进 `Data` / `Scripts`；默认不覆盖是有意为之。
+- **解包后仍缺资源**：说明归档里本来就没有（常见于 Audio / Fonts 走 RTP 或外置），
+  不是解包失败；`resources --force` 可以重解，但不会凭空多出文件。
+- **`.rgss2a` / `.rgss3a`**：内置解包器只支持 XP 的 `.rgssad` v1；VX / VX Ace
+  必须用修改版 GUI 工具。
 - **语言包编译后游戏没变化**：检查 `Settings::LANGUAGES` 里中文那条的文件名是否与实际 `.dat` 一致；
   旧版必须写 `Chinese.dat`（带后缀），新版写片段 `chinese`。
 

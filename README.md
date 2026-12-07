@@ -4,12 +4,18 @@
 给 agent 用的入口是 `SKILL.md`；给人看的入口是下面三条命令。
 
 ```bash
-python pkmn.py doctor                  # 环境 + 游戏自检
+python pkmn.py doctor                  # 环境 + 游戏自检（检测到 .rgssad 会自动解包）
+python pkmn.py resources               # 手动解包加密资源
 python pkmn.py status                  # 汉化进度
 python pkmn.py --help                  # 全部子命令
 ```
 
 游戏目录默认取当前工作目录；不在游戏根目录时加 `--game "<游戏目录>"`。
+
+加密资源（`.rgssad` / `.rgss2a` / `.rgss3a`）默认用你本机的
+`E:\RPGMakerDecrypter-master\RPGMakerDecrypter-GUI.exe` 解包，
+可用 `--tool` 或环境变量 `PKMN_RPGDECRYPT_EXE` 改路径。
+没有 GUI / 不是 Windows 时，XP 的 `.rgssad` 会退回内置纯 Python 解包器。
 
 ## 安装
 
@@ -34,7 +40,7 @@ bash install_env.sh
 | --- | --- |
 | `pkmn.py` | 启动器，检查 Python 3.9+ 与依赖 |
 | `lib/` | 工具本体、术语库、插件本体、字体、提示词、参考译文 |
-| `scripts/` | 命令行实现 |
+| `scripts/` | 命令行实现（含 RGSS 加密资源解包） |
 | `assets/prompts/` | 分类翻译规程 |
 | `assets/characters/` | 角色卡模板 |
 | `references/` | 格式与角色卡说明 |

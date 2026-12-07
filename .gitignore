@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 lib/logs/
 runtime/python/
+tools/*.exe
 lib/.runtime.json
 lib/user_config.json
 .DS_Store
