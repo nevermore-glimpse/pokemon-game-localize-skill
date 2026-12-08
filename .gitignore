@@ -10,3 +10,6 @@ Thumbs.db
 
 # 本地项目数据（记忆、临时状态）
 .workbuddy/
+
+# 临时目录（temp / temp1 / temp2 …）
+temp*/
