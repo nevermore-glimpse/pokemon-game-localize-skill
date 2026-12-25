@@ -70,6 +70,7 @@ import re
 from types import SimpleNamespace
 
 import config
+import temp_store as TS
 from cache import Cache, atomic_replace, reference_translations
 from logger import get_logger
 
@@ -198,10 +199,10 @@ def _stem(path):
 # ================================================================
 def _write_json(path, data):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    atomic_replace(tmp, path)
+    os.replace(tmp, path)
     return path
 
 
@@ -852,6 +853,8 @@ def writeback(basis, mode=None):
     for p in paths:
         data = _read_json(p)
         typ = str(data.get("type") or "sentence")
+        if typ == "rawtext":
+            continue                      # 硬编码文本映射由 rawtext apply 处理
         if mode and typ not in (mode, ""):
             continue
         items = _items_of(data)

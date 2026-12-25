@@ -44,6 +44,8 @@ import os
 import re
 import time
 
+import temp_store as TS
+
 import config
 import game_scripts as GS
 import intl_text as IT
@@ -305,20 +307,9 @@ def extract(game_dir, out_dir, emit=None):
 # 写回 MapInfos.rxdata
 # ================================================================
 def _backup(path, stamp=True):
-    """备份 `MapInfos.rxdata`：固定 .bak 留最初那份，另加一份带时间戳的。"""
-    made = []
-    dst = path + ".bak"
-    if not os.path.exists(dst):
-        import shutil
-        shutil.copyfile(path, dst)
-        made.append(dst)
-    if stamp:
-        ts = path + "." + time.strftime("%Y%m%d-%H%M%S") + ".bak"
-        if not os.path.exists(ts):
-            import shutil
-            shutil.copyfile(path, ts)
-            made.append(ts)
-    return made
+    """备份 `MapInfos.rxdata` 到技能临时目录 `<game>/temp*/backups/`。"""
+    bak = TS.backup_copy(path, tag="mapinfos")
+    return [bak] if bak else []
 
 
 def compile_to_rxdata(game_dir, txt_paths, emit=None, backup=True):
@@ -407,7 +398,7 @@ def compile_to_rxdata(game_dir, txt_paths, emit=None, backup=True):
 
     n_before = len(_items(root))
     data = rmarshal.dumps_all(objs)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path, game_dir)
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)

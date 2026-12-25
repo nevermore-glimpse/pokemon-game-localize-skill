@@ -60,7 +60,7 @@ def resource_dir(name):
 # ================================================================
 # 应用信息
 # ================================================================
-VERSION     = "2.0.1"
+VERSION     = "3.0.0"
 APP_NAME    = "宝可梦同人工具"
 APP_TITLE   = f"{APP_NAME} v{VERSION}"
 
@@ -482,7 +482,7 @@ TEXT_PRESERVE_DIR = "text_preserve"
 #   off    只用 processor 内置的识别规则（\命令[参数]、单字母、\$ \. \| 等符号码、%1）
 #   smart  内置 + 项目自带规则集（text_preserve/base.json、rpgmaker.json）
 #   custom smart + 用户自己的 text_preserve/custom.json（同人游戏自定义控制码写这里）
-TEXT_PRESERVE_MODE = "smart"
+TEXT_PRESERVE_MODE = "custom"
 
 # ---------- 纯控制符过滤 ----------
 SKIP_PURE_CONTROL = True    # 剥离控制码后无有效内容的句子跳过翻译

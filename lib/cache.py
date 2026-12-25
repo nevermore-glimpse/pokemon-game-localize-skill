@@ -7,6 +7,7 @@ import threading
 import time
 
 import config
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("cache")
@@ -106,7 +107,7 @@ def record_edits(pairs, cache_path=None):
     if not n:
         return 0
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-    tmp = p + ".tmp"
+    tmp = TS.staged_tmp(p)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     atomic_replace(tmp, p)
@@ -245,7 +246,7 @@ class Cache:
         edits = load_edits(p)
         edits[src_key] = dst
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-        tmp = p + ".tmp"
+        tmp = TS.staged_tmp(p)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(edits, f, ensure_ascii=False, indent=2)
         atomic_replace(tmp, p)
@@ -265,7 +266,7 @@ class Cache:
         with self._lock:
             if not self._dirty and not force:
                 return
-            tmp = self.path + ".tmp"
+            tmp = TS.staged_tmp(self.path)
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False, indent=2)

@@ -22,6 +22,7 @@ from rubymarshal.reader import Reader as _RbReader
 from rubymarshal.writer import Writer as _RbWriter
 from rubymarshal.writer import write as _rb_write
 
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("game_scripts")
@@ -718,7 +719,7 @@ def write_rxdata_entry(path, index, new_text, expect=None):
                 f"但它现在的内容和预期不符（{len(cur)} 字节 ≠ "
                 f"{len(expect)} 字节），已拒绝写入")
     obj[index][2] = zlib.compress(new_text.encode("utf-8"))
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "wb") as f:
         _rb_write_safe(f, obj)
     os.replace(tmp, path)
@@ -760,7 +761,7 @@ def add_rxdata_script(path, title, source, before_title="Main"):
                 at = i
                 break
     obj.insert(at, entry)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "wb") as f:
         _rb_write_safe(f, obj)
     os.replace(tmp, path)
@@ -787,7 +788,7 @@ def upsert_rxdata_script(path, title, source, before_title="Main"):
             entry = list(e)
             entry[2] = blob
             obj[i] = entry
-            tmp = path + ".tmp"
+            tmp = TS.staged_tmp(path)
             with open(tmp, "wb") as f:
                 _rb_write_safe(f, obj)
             os.replace(tmp, path)
@@ -809,7 +810,7 @@ def upsert_rxdata_script(path, title, source, before_title="Main"):
                 at = i
                 break
     obj.insert(at, entry)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "wb") as f:
         _rb_write_safe(f, obj)
     os.replace(tmp, path)
@@ -950,7 +951,7 @@ def write_plugin_entry(path, key, new_text, expect=None):
                 "（%d 字节 ≠ %d 字节），已拒绝写入"
                 % (pi, fi, len(cur), len(expect)))
     files[fi][1] = zlib.compress(new_text.encode("utf-8"))
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "wb") as f:
         _rb_write_safe(f, obj)
     os.replace(tmp, path)
@@ -1413,12 +1414,10 @@ def apply_languages_entry(game_dir, display="简体中文", fragment=None,
             continue
 
         path = src["path"]
-        bak = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        item["backup"] = bak
         with open(path, "rb") as f:
             raw = f.read()
-        with open(bak, "wb") as f:
-            f.write(raw)
+        bak = TS.backup_bytes(path, raw, game_dir, tag="lang")
+        item["backup"] = bak
         if src["mode"] == "file":
             with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(new_text)
@@ -1932,22 +1931,17 @@ def compile_back_plugin_scripts(game_dir, src_dir=None, emit=None,
 
     bak = None
     if backup:
-        bak = path + ".bak"
-        if os.path.isfile(bak):
-            # 固定名备份已存在 → 不再备份，保住最初那份原版容器。
-            bak = None
-            say("已有备份 %s.bak，跳过备份（不覆盖旧备份）" % os.path.basename(path))
-        else:
-            try:
-                shutil.copyfile(path, bak)
-                res["backup"] = bak
-                say("原容器已备份：%s" % os.path.basename(bak))
-            except OSError as e:
-                res["errors"].append("备份 %s 失败（已中止写入）：%s" % (path, e))
-                say("✘ 备份失败，已中止写入：%s" % e)
-                return res
+        try:
+            bak = TS.backup_copy(path, game_dir, tag="pluginrx")
+            res["backup"] = bak
+            if bak:
+                say("原容器已备份：%s" % bak)
+        except OSError as e:
+            res["errors"].append("备份 %s 失败（已中止写入）：%s" % (path, e))
+            say("✘ 备份失败，已中止写入：%s" % e)
+            return res
 
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path, game_dir)
     try:
         with open(tmp, "wb") as f:
             _rb_write_safe(f, obj)

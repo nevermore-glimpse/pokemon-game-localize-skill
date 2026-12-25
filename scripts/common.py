@@ -53,10 +53,11 @@ def json_read(path, default=None):
 
 
 def json_write(path, data):
+    import temp_store as TS
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
@@ -71,27 +72,20 @@ def read_text(path):
 
 
 def write_text(path, text):
+    import temp_store as TS
     d = os.path.dirname(path)
     if d:
         os.makedirs(d, exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     os.replace(tmp, path)
 
 
 def backup_file(path, tag=""):
-    """复制一份带时间戳的备份，返回备份路径（只备份一次同一秒同名）。"""
-    if not os.path.isfile(path):
-        return ""
-    d = os.path.join(os.path.dirname(path), "backup_pkmn")
-    os.makedirs(d, exist_ok=True)
-    stem, ext = os.path.splitext(os.path.basename(path))
-    name = "%s.%s%s%s" % (stem, time.strftime("%Y%m%d-%H%M%S"),
-                          ("." + tag) if tag else "", ext + ".bak")
-    dst = os.path.join(d, name)
-    shutil.copyfile(path, dst)
-    return dst
+    """复制一份带时间戳的备份到技能临时目录 `<game>/temp*/backups/`。"""
+    import temp_store as TS
+    return TS.backup_copy(path, tag=tag)
 
 
 # ================================================================
@@ -146,52 +140,20 @@ def state_path(game):
 # ---------------------------------------------------------------
 # 临时文件
 # ---------------------------------------------------------------
-_TEMP_DIRS = {}
-_TEMP_MARK = ".pkmn_temp"
-
-
 def temp_dir(game, create=True):
-    """取本技能专用临时目录。
+    """取本技能专用临时目录（规则见 `lib/temp_store.py`）。
 
-    规则：优先 `<工作目录>/temp`；如果 temp 已存在且不是本技能建的，
+    优先 `<工作目录>/temp`；如果 temp 已存在且不是本技能建的，
     改用 temp1；temp1 也被占用就用 temp2……绝不覆盖/改名已有目录。
-    目录里放一个 `.pkmn_temp` 标记，下次直接复用。
+    所有临时文件与备份（`<temp>/backups/`）都放这里。
     """
-    game = os.path.abspath(game)
-    if game in _TEMP_DIRS:
-        return _TEMP_DIRS[game]
-    n = 0
-    while n < 100:
-        name = "temp" if n == 0 else "temp%d" % n
-        p = os.path.join(game, name)
-        if os.path.isdir(p):
-            if os.path.isfile(os.path.join(p, _TEMP_MARK)):
-                _TEMP_DIRS[game] = p
-                return p
-            n += 1
-            continue
-        if os.path.exists(p):
-            n += 1
-            continue
-        if not create:
-            return p
-        try:
-            os.makedirs(p, exist_ok=True)
-            with open(os.path.join(p, _TEMP_MARK), "w",
-                      encoding="utf-8") as f:
-                f.write("pokemon-game-localize temp dir\n")
-        except OSError:
-            n += 1
-            continue
-        _TEMP_DIRS[game] = p
-        return p
-    die("工作目录下找不到可用的 temp 目录：%s" % game)
+    import temp_store as TS
+    return TS.temp_root(game, create=create)
 
 
 def temp_subdir(game, *parts):
-    p = os.path.join(temp_dir(game), *parts)
-    os.makedirs(p, exist_ok=True)
-    return p
+    import temp_store as TS
+    return TS.temp_subdir(game, *parts)
 
 
 def load_state(game):
@@ -337,8 +299,8 @@ def is_name_file(path):
 def work_json_files(game, typ=None):
     """手工翻译工作单：Text_chinese_cache/*.json + 插件工作单。"""
     out = []
-    dirs = [os.path.join(game, "Text_chinese_cache"),
-            os.path.join(state_dir(game), "plugin", "work")]
+    # 插件 work 工作单已停用：插件 _INTL 统一走 SCRIPT_TEXTS 缓存工作单
+    dirs = [os.path.join(game, "Text_chinese_cache")]
     for d in dirs:
         if not os.path.isdir(d):
             continue

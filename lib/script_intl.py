@@ -13,6 +13,7 @@ import game_scripts as GS
 import intl_text as IT
 import logger
 import rmarshal
+import temp_store as TS
 
 log = logger.get_logger(__name__)
 
@@ -21,27 +22,64 @@ SCRIPT_TEXTS_SECTION = 24
 # `_INTL("...")` / `_ISPRINTF("...")` —— 前面不能紧跟标识符字符（防 pb_INTL）
 _LIT_RE = re.compile(r'(?<![A-Za-z0-9_])(?:_INTL|_ISPRINTF)\s*\(\s*"((?:[^"\\]|\\.)*)"')
 
-# ★ 粗略判断（用户指定）：`_INTL` 所在**行**里出现下面任一记号，整行都不替换。
-#   宁可不翻，也不把资源名写坏。例：
-#     @sprites["memo"].bitmap =
-#         RPG::Cache.load_bitmap(@directory, _INTL("memo"))
-#   代价：同一行里的真界面文案也会被跳过（如
-#   `pbMessageDisplay(@sprites["msgwindow"], _INTL("What?"))`）。
+# ★ 索引图片 / 资源名判断（用户指定）：`_INTL` 出现在加载位图 / 图片 /
+#   动画等资源的语句里时，字符串是**资源索引键**而不是界面文案，必须保留原文。
+#   例：
+#     @sprites["memo"].bitmap = RPG::Cache.load_bitmap(@directory, _INTL("memo"))
+#   同时检查 `_INTL` 所在行与向上拼接的续行语句，避免换行写法漏判。
+#   注意：不再因为行里有 `@sprites[` 就整行跳过（`@sprites["msg"].text = _INTL(...)`
+#   是正常界面文本，应该翻译）。
 SKIP_LINE_TOKENS = (
-    "@sprites[",
-    "RPG::Cache.load_bitmap",
+    "RPG::Cache.",
+    "load_bitmap",
     "AnimatedBitmap.new",
     "pbBitmap",
+    ".setBitmap(",
+    "setBitmap(",
+    "addBitmap(",
+    ".bitmap =",
+    ".bitmap=",
 )
 
 
-def should_skip_line(line, col=None):
-    """
-    `_INTL` 所在行出现 SKIP_LINE_TOKENS 里任一记号 → 不替换。
+def _statement_snippet(text, pos):
+    """取 pos 所在行 + 向上续行（上一行以 = , ( [ + 或 \\ 结尾）拼成语句片段。"""
+    start = text.rfind("\n", 0, pos)
+    cur = start
+    parts = [line_of(text, pos)]
+    for _ in range(3):
+        if cur <= 0:
+            break
+        prev_end = cur - 1
+        prev_start = text.rfind("\n", 0, prev_end) + 1
+        prev = text[prev_start:prev_end].strip()
+        if not prev:
+            break
+        if prev.endswith(("=", ",", "(", "[", "+", "\\")) or \
+                prev.endswith("load_bitmap("):
+            parts.insert(0, prev)
+            cur = prev_start
+        else:
+            break
+    return " ".join(parts)
 
-    ★ 只按行判断，不看 `_INTL` 在行内的位置（粗略判断，宁可少翻）。
-    col 参数保留给调用方，当前不使用。
-    """
+
+def should_skip_intl(text, pos):
+    """`_INTL` 在 text 的 pos 处，且处于索引图片/资源加载语句 → 保持原文。"""
+    if not text:
+        return False
+    snippet = _statement_snippet(text, pos)
+    if any(t in snippet for t in SKIP_LINE_TOKENS):
+        return True
+    # 同一语句里把 _INTL 直接作为资源加载函数参数（例如 load_bitmap(...)）
+    prefix = text[max(0, pos - 160):pos]
+    tail = prefix.rsplit("\n", 1)[-1]
+    return any(fn + "(" in tail for fn in ("load_bitmap", "setBitmap",
+                                            "addBitmap", "pbBitmap"))
+
+
+def should_skip_line(line, col=None):
+    """兼容旧调用：单行里出现资源/位图加载记号时跳过。"""
     return bool(line) and any(t in line for t in SKIP_LINE_TOKENS)
 
 # ★ 判「是不是中文」要连**全角标点**一起认：`{1}（PP：---）` 整串只有
@@ -461,7 +499,7 @@ def rewrite_text(text, table, stats=None):
 
     def rep(m):
         body = m.group(1)
-        if should_skip_line(line_of(text, m.start())):
+        if should_skip_intl(text, m.start()):
             stats["skip_line"] += 1
             return m.group(0)
         if "#{" in body:                      # 动态串，换掉会丢插值
@@ -649,7 +687,7 @@ def process_maps(game_dir, table, write=False, emit=None):
                 _backup(path, made, stamp=True)
                 for b in made:
                     rep["backups"].append(b)
-                tmp = path + ".tmp"
+                tmp = TS.staged_tmp(path)
                 with open(tmp, "wb") as f:
                     f.write(data)
                 os.replace(tmp, path)
@@ -1207,7 +1245,7 @@ def process_event_texts(game_dir, table, write=False, emit=None):
                 made = []
                 _backup(path, made, stamp=True)
                 rep["backups"].extend(made)
-                tmp = path + ".tmp"
+                tmp = TS.staged_tmp(path)
                 try:
                     with open(tmp, "wb") as f:
                         f.write(data)
@@ -1248,31 +1286,14 @@ def _write_raw(path, text):
 
 
 def _backup(path, made, stamp=False):
-    """
-    备份一次。
-
-    stamp=False → 固定名 `<文件>.bak`，已存在就不覆盖（留住最初那份原版）；
-    stamp=True  → 再加一份带时间戳的 `<文件>.YYYYmmdd-HHMMSS.bak`，
-                  容器这种「一改全改」的文件必须能退回改动前那一刻。
-    """
-    out = []
-    dst = path + ".bak"
-    if not os.path.exists(dst):
-        try:
-            shutil.copyfile(path, dst)
-            out.append(dst)
-        except OSError as e:
-            raise RuntimeError("备份 %s 失败：%s" % (os.path.basename(path), e))
-    if stamp:
-        ts = path + "." + time.strftime("%Y%m%d-%H%M%S") + ".bak"
-        try:
-            if not os.path.exists(ts):
-                shutil.copyfile(path, ts)
-                out.append(ts)
-        except OSError as e:
-            raise RuntimeError("备份 %s 失败：%s" % (os.path.basename(path), e))
-    made.extend(out)
-    return out[0] if out else None
+    """备份到技能临时目录 `<game>/temp*/backups/`（不再在游戏目录写 .bak）。"""
+    try:
+        bak = TS.backup_copy(path, tag="scriptintl")
+    except OSError as e:
+        raise RuntimeError("备份 %s 失败：%s" % (os.path.basename(path), e))
+    if bak:
+        made.append(bak)
+    return bak or None
 
 
 def _unpack_siblings(game_dir):

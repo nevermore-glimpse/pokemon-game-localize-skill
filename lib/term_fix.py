@@ -45,6 +45,7 @@ import os
 import re
 
 import config
+import temp_store as TS
 from cache import record_edits
 from logger import get_logger
 
@@ -477,7 +478,7 @@ def _apply_to_caches(target, fixes):
 
 def _save_json(path, data):
     """原子写回 json（复用 cache.atomic_replace：Windows 上带占用重试）。"""
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with io.open(tmp, "w", encoding="utf-8", newline="") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)

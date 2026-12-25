@@ -34,6 +34,7 @@ import zlib
 import engine_src
 import game_scripts as GS
 from rubymarshal.classes import Symbol
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("engine_tools")
@@ -297,14 +298,14 @@ def restore_engine_font(game_dir, emit=None):
         if emit:
             emit(msg)
     done = []
-    for bak in sorted(_list_backups(game_dir, mark=FONT_BAK_MARK)):
-        target = bak.split(FONT_BAK_MARK)[0]
+    for bak, target in TS.list_marked_backups(game_dir, FONT_BAK_MARK):
         if not os.path.exists(bak):
             continue                     # 已经还原过（同一备份只处理一次）
         try:
             if os.path.exists(target):
                 os.remove(target)
-            os.rename(bak, target)
+            shutil.copyfile(bak, target)
+            os.remove(bak)
             done.append(os.path.basename(target))
             say(f"[字体] 已还原 {os.path.basename(target)} 的字体定义")
         except OSError as e:
@@ -676,26 +677,21 @@ def _backup(path, emit=None, mark=None):
     if old:
         _overwritten[ap] = old
         return old
-    bak = f"{path}{mark}{_stamp()}.bak"
-    os.rename(path, bak)
-    shutil.copyfile(bak, path)
+    bak = TS.marked_backup_copy(path, mark)
     _overwritten[ap] = bak
     if emit:
-        emit(f"[覆盖]   原文件已备份：{os.path.basename(bak)}")
+        emit(f"[覆盖]   原文件已备份：{bak}")
     return bak
 
 
 def _find_backup(path, mark=None):
     mark = mark or BAK_MARK
-    d = os.path.dirname(os.path.abspath(path))
-    pref = os.path.basename(path) + mark
-    try:
-        hits = [os.path.join(d, f) for f in os.listdir(d)
-                if f.startswith(pref) and f.endswith(".bak")]
-    except OSError:
-        return None
-    hits.sort()
-    return hits[0] if hits else None
+    want = os.path.abspath(path)
+    game = TS.guess_game(path)
+    for bak, target in TS.list_marked_backups(game, mark):
+        if os.path.abspath(target) == want:
+            return bak
+    return None
 
 
 def _stamp():
@@ -708,16 +704,15 @@ def restore_overwrite(game_dir, emit=None):
     def say(msg):
         if emit:
             emit(msg)
-    baks = _list_backups(game_dir)
     done = []
-    for bak in sorted(baks):
-        target = bak.split(BAK_MARK)[0]
+    for bak, target in TS.list_marked_backups(game_dir, BAK_MARK):
         if not os.path.exists(bak):
             continue                     # 已经还原过（同一备份只处理一次）
         try:
             if os.path.exists(target):
                 os.remove(target)
-            os.rename(bak, target)
+            shutil.copyfile(bak, target)
+            os.remove(bak)
             done.append(os.path.basename(target))
             say(f"[覆盖] 已还原 {os.path.basename(target)}")
         except OSError as e:
@@ -726,25 +721,9 @@ def restore_overwrite(game_dir, emit=None):
 
 
 def _list_backups(game_dir, mark=None):
-    """
-    这个游戏里所有的「本工具备份」→ [路径, ...]。
-
-    ★ 必须去重：`Data` 的递归里**已经包含** `Data/Scripts`，两个根各扫一遍会
-      把同一个 .bak 收两次。还原逻辑是「删目标 → 把 .bak 改回原名」，同一个
-      备份被处理两次的第二趟就会「删掉刚还原出来的文件、再改名失败」——
-      也就是**把游戏脚本删掉**（解包成 Data/Scripts/*.rb 的游戏必中）。
-    """
+    """这个游戏里本工具在临时目录做的备份 → [备份路径, ...]。"""
     mark = mark or BAK_MARK
-    uniq = {}
-    for base in (GS.data_dir(game_dir), GS.scripts_dir(game_dir)):
-        if not os.path.isdir(base):
-            continue
-        for dp, _dn, fs in os.walk(base):
-            for f in fs:
-                if mark in f and f.endswith(".bak"):
-                    p = os.path.join(dp, f)
-                    uniq[os.path.abspath(p).lower()] = p
-    return list(uniq.values())
+    return [bak for bak, _target in TS.list_marked_backups(game_dir, mark)]
 
 
 # ---- 通用小工具 ----

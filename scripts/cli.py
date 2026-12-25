@@ -31,6 +31,7 @@ import chars as CH  # noqa: E402
 import qa as QA  # noqa: E402
 import terms as TM  # noqa: E402
 import plugin_i18n as PI  # noqa: E402
+import rawtext as RT  # noqa: E402
 import rgssad as RG  # noqa: E402
 
 
@@ -418,42 +419,93 @@ def cmd_plugin_extract(args):
         res = PI.unpack(game)
         print("先解包：%d 个文件" % (res.get("files") or 0))
     res = PI.extract(game)
+    if not res.get("ok"):
+        CM.die(res.get("error") or "插件文本同步失败")
     print("插件源码 %d 个文件，可译 _INTL 文案 %d 条" % (
         res["files"], res["strings"]))
-    print("工作单：%s" % os.path.join(CM.state_dir(game), "plugin", "work"))
+    print("源文本缺少的文案：%d 条（已通过缓存工作单补进 SCRIPT_TEXTS.txt）" % len(
+        res.get("added") or []))
+    if res.get("work_json"):
+        print("工作单：%s（待翻 %d 条）" % (res["work_json"], res.get("work", 0)))
+    else:
+        print("源文本：%s" % res.get("script_texts"))
+    print("报告：%s" % res.get("report"))
     return 0
 
 
 def cmd_plugin_apply(args):
     game, _st = _common(args)
     st = PI.apply(game)
-    print("写回：%d 个文件 / %d 条（跳过 %d）" % (
-        st["files"], st["changed"], st["skipped"]))
-    manifest = os.path.join(game, "Plugins-p", "_pkmn_unpack_manifest.json")
-    if os.path.isfile(manifest):
-        rep = PI.compile_back(game)
-        print("编译回容器：%d 条更新 / %d 条未变" % (
-            rep.get("updated", 0), rep.get("skipped", 0)))
+    if not st.get("ok"):
+        CM.die(st.get("error") or "插件文本同步失败")
+    wb = st.get("writeback") or {}
+    print("插件源码不回填；缺失文案已同步进 SCRIPT_TEXTS.txt（新增 %d 条）" % len(
+        st.get("added") or []))
+    print("句子缓存回写：%d 个文件 / %d 条；译文 %d 行" % (
+        wb.get("files", 0), wb.get("applied", 0), wb.get("file_lines", 0)))
+    if wb:
+        print("下一步：python pkmn.py compile   # 编译语言包")
     return 0
 
 
 def cmd_plugin_compile(args):
     game, _st = _common(args)
-    rep = PI.compile_back(game)
-    if not rep.get("ok"):
-        CM.die("编译回容器失败：%s" % "；".join(rep.get("errors") or []))
-    print("编译回容器：%d 条更新 / %d 条未变" % (
-        rep.get("updated", 0), rep.get("skipped", 0)))
+    print("当前流程不回填插件源码，也不重编译 PluginScripts.rxdata。")
+    print("插件文字走 SCRIPT_TEXTS 语言包：请运行 python pkmn.py compile")
     return 0
 
 
 def cmd_plugin_check(args):
     game, _st = _common(args)
     st = QA.check_plugin(game)
-    print("插件残留 %d 条，控制码不一致 %d 条" % (
-        st["leftover"], st["control_mismatch"]))
+    print("插件 _INTL %d 条：未进 SCRIPT_TEXTS.txt %d 条，未翻 %d 条" % (
+        st.get("total", 0), st.get("missing", st["leftover"]),
+        st.get("untranslated", 0)))
     print("报告：%s" % os.path.join(CM.reports_dir(game), "qa_plugin.md"))
     return 0 if not st["leftover"] and not st["control_mismatch"] else 3
+
+
+# ================================================================
+# 6.5 硬编码可见文本（显示期映射脚本）
+# ================================================================
+def cmd_rawtext_extract(args):
+    game, _st = _common(args)
+    st = RT.extract(game)
+    if not st.get("ok"):
+        CM.die(st.get("error") or "硬编码文本提取失败")
+    print("扫描：脚本 %d 个 / 插件 %d 个 → 硬编码可见文本 %d 条"
+          "（工作单已有译文 %d 条）" % (
+              st.get("scripts", 0), st.get("plugins", 0),
+              st.get("total", 0), st.get("kept", 0)))
+    print("工作单：%s（待翻 %d 条）" % (st["work_json"], st.get("todo", 0)))
+    print("提示：用 batch split / merge 翻完后运行 python pkmn.py rawtext apply")
+    return 0
+
+
+def cmd_rawtext_apply(args):
+    game, _st = _common(args)
+    st = RT.apply(game)
+    if not st.get("ok"):
+        CM.die(st.get("error") or "映射脚本生成失败")
+    print("映射表 %d 条（工作单共 %d 条，未翻 %d 条）" % (
+        st["table"], st["total"], st["pending"]))
+    if st.get("merged"):
+        print("已自动并入未合并批次的译文：%d 条" % st["merged"])
+    for t in st.get("targets") or []:
+        print("已安装：%s" % t)
+    for b in st.get("backups") or []:
+        print("旧文件备份：%s" % b)
+    print("说明：只在显示文本时按原文查表替换成中文，不改内部索引 / 存档。")
+    return 0
+
+
+def cmd_rawtext_check(args):
+    game, _st = _common(args)
+    st = RT.check(game)
+    print("硬编码文本 %d 条：已翻 %d 条，待翻 %d 条；脚本新增未入工作单 %d 条" % (
+        st["total"], st["filled"], st["untranslated"], st["missing"]))
+    print("报告：%s" % st["report"])
+    return 0 if not st["untranslated"] and not st["missing"] else 3
 
 
 # ================================================================
@@ -670,6 +722,14 @@ def build_parser():
     ps.add_parser("compile", help="把 Plugins-p 编译回容器")
     ps.add_parser("check", help="校检插件残留")
 
+    rt = sub.add_parser("rawtext", help="硬编码可见文本 → 显示期中文映射脚本")
+    rs2 = rt.add_subparsers(dest="rawtext_cmd", required=True)
+    rs2.add_parser("extract",
+                   help="扫描脚本/插件硬编码可见文本，生成 RAW_TEXTS 工作单")
+    rs2.add_parser("apply",
+                   help="按工作单译文生成并安装 RawTextTranslator 映射脚本")
+    rs2.add_parser("check", help="校检硬编码文案翻译进度并生成报告")
+
     cp = sub.add_parser("compile", help="第 8 步：编译语言包并加入中文语言")
     cp.add_argument("--dirs", nargs="*", help="要编译的文本目录")
     cp.add_argument("--out", help="输出 .dat 路径")
@@ -713,6 +773,9 @@ def main(argv=None):
         return {"unpack": cmd_plugin_unpack, "extract": cmd_plugin_extract,
                 "apply": cmd_plugin_apply, "compile": cmd_plugin_compile,
                 "check": cmd_plugin_check}[args.plugin_cmd](args)
+    if args.cmd == "rawtext":
+        return {"extract": cmd_rawtext_extract, "apply": cmd_rawtext_apply,
+                "check": cmd_rawtext_check}[args.rawtext_cmd](args)
     p.print_help()
     return 1
 

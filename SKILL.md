@@ -2,11 +2,11 @@
 name: pokemon-game-localize
 display_name: 宝可梦同人游戏汉化｜提取·术语·剧情·插件·校检·语言包
 display_name_en: Pokémon Fan Game Localization
-description: 把 Pokémon Essentials 同人游戏汉化成简体中文的完整流水线：提取本地化文本与 PBS、建术语缓存并对照 PBS 校验、按角色卡翻译剧情、翻译插件 _INTL 文案、全量校检、编译语言包、按引擎版本/函数指纹植入中文文本处理插件与字体。用户给出游戏目录（或把游戏目录作为工作空间）并说汉化、翻译、术语、剧情文本、EVENT_TEXTS、插件汉化、语言包时使用。硬性约束：全部译文由当前 agent 模型自己产出，禁止调用任何机翻接口/翻译 API/翻译库；单轮译 800–1000 条，超出分轮次；专名（人名/书名/公司名/音乐名/地名）必须译，正文尽量零外文，`\tg[]`/`\xn[]` 括号内人名要译。
+description: 把 Pokémon Essentials 同人游戏汉化成简体中文的完整流水线：提取本地化文本与 PBS、建术语缓存并对照 PBS 校验、按角色卡翻译剧情、翻译插件 _INTL 文案（不走插件源码回填，统一进 SCRIPT_TEXTS 语言包）、为脚本/插件硬编码可见文本生成显示期中文映射脚本、全量校检、编译语言包、按引擎版本/函数指纹植入中文文本处理插件与字体。用户给出游戏目录（或把游戏目录作为工作空间）并说汉化、翻译、术语、剧情文本、EVENT_TEXTS、插件汉化、语言包时使用。硬性约束：全部译文由当前 agent 模型自己产出，禁止调用任何机翻接口/翻译 API/翻译库；单轮译 800–1000 条，超出分轮次；专名（人名/书名/公司名/音乐名/地名）必须译，正文尽量零外文，`\tg[]`/`\xn[]` 括号内人名要译。
 description_zh: 宝可梦 Essentials 同人游戏汉化九步流水线，自带术语库、插件本体、字体、风格修复规程与提示词；译文必须由 agent 模型自己写（禁止机翻接口），每轮 800–1000 条；专名必译；需要本机 Python 3.9+。
 agent_created: true
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
-version: 1.1.0
+version: 3.0.0
 ---
 
 # 宝可梦同人游戏汉化
@@ -35,6 +35,13 @@ version: 1.1.0
    整句译文里不许留成块外文。只有控制码、资源路径、术语表明确保留的条目例外。
 6. **术语先定，再翻句子。** 先翻术语并写进术语表，句子翻译才会自动带上正确译名；
    反过来做，后面要全量返工。
+7. **临时文件与备份只进 temp。** 所有 `.tmp` 中转与旧文件备份（脚本 / rxdata / `.dat` 留底 /
+   覆盖前备份）一律放临时目录的 `temp*/backups/`，不在游戏 `Data/`、`Plugins/`、`Text_*`
+   旁边留 `.bak` / `.orig` / `.tmp`。
+8. **插件不回填、索引图片不翻、硬编码走显示期映射。** 插件 `_INTL` 不再回填 `.rb`、不重编译
+   `PluginScripts.rxdata`，缺失文案补进 `SCRIPT_TEXTS.txt` 后走语言包；资源 / 图片索引类
+   `_INTL`（如 `load_bitmap(@directory, _INTL("memo"))`）保持原文；脚本 / 插件硬编码可见文本用
+   `rawtext` 生成 `RawTextTranslator` 映射脚本，只在显示时替换，不改内部索引。
 
 ## 翻译执行方式（强制，不得变通）
 
@@ -89,6 +96,9 @@ version: 1.1.0
   **不物理改名、不覆盖、不删除已有目录**——避免误伤用户自己的 `temp`。
 - 缓存、批次、报告、术语表、`rgssad_backup` 是持久状态，不是临时文件，仍放
   `.pkmn_localize/` / `Text_chinese_cache/`，不要丢进 `temp/`。
+- **所有备份文件**（旧脚本、`Scripts.rxdata` / `PluginScripts.rxdata` / `.dat` / `MapInfos`
+  等覆盖前备份、PBS 编译前 `.orig` 留底）统一写到 `<临时目录>/backups/` 下；`.tmp` 原子写
+  中转在 `<临时目录>/staging/`。游戏目录里不再散落 `.bak` / `.orig` / `.tmp`。
 - 解包加密资源时，解包中转目录也走 `temp/rgssad/`，合并完自动删；`--keep` 才保留。
 
 ## 环境
@@ -324,8 +334,9 @@ python pkmn.py batch split --size 40
 ```
 
 剧情批次的 `characters` 会自动带上本批说话人的角色卡摘要；
-`context` 是同一文件里紧邻的前 6 条（原文 ⇒ 译文）。第一句没有上文，
-后续批次会接上前一批已翻好的句子。
+`context` **直接读源文本文件**（批次里的 `context_file`，如 `EVENT_TEXTS.txt`）当前批次
+之前的前 6 条（原文 ⇒ 已有译文），不是只看句子缓存工作单里剩下的条目；已翻过的上下文
+译文取自已填工作单 / 缓存 / 未合并批次。填缓存前先打开 `file` / `context_file` 对上下文。
 
 ### 5.3 翻剧情
 
@@ -363,33 +374,61 @@ python pkmn.py qa text
 - 控制码问题逐条对照原文补回，不要删原文的控制码。
 - 疑似未翻译：重译该条；专有名词可保留，但整句必须是中文。
 
-## 第 6 步：插件解包 → 翻外文 → 校检
+## 第 6 步：插件 `_INTL`（不回填）→ 硬编码可见文本映射脚本
+
+### 6.1 插件 `_INTL`：只补 `SCRIPT_TEXTS.txt`，不改插件源码
 
 ```bash
 python pkmn.py plugin extract     # 有容器会先解包到 Plugins-p/
 ```
 
-会扫 `Plugins-p/` 与游戏自带 `Plugins/` 下所有 `.rb`，提取
-`_INTL("…")` / `_ISPRINTF("…")` 里的自然语言，写到
-`.pkmn_localize/plugin/work/*.json`。注释、资源路径、动态插值、纯占位符自动跳过。
+扫 `Plugins-p/` 与游戏自带 `Plugins/` 下所有 `.rb` 的可译 `_INTL("…")` /
+`_ISPRINTF("…")` 文案（注释、资源路径、纯占位符、`#{…}` 插值自动跳过）。
+**资源 / 图片索引类 `_INTL` 保持原文不翻译**，例如
+`@sprites["memo"].bitmap = RPG::Cache.load_bitmap(@directory, _INTL("memo"))`
+里的 `"memo"` 不是界面文案。
 
-翻译规则见 `assets/prompts/plugin.md`。只改 `items` 的值，键不动。
-插件文案也由你自己翻（**禁止机翻接口**），同样 800–1000 条一轮。
+插件源码缺少的原文会**自动补进 `Text_chinese_game/SCRIPT_TEXTS.txt`**（或对应文本目录），
+并刷新 `Text_chinese_cache/SCRIPT_TEXTS.json` 缓存工作单；**不回填插件 `.rb`，也不重编译
+`PluginScripts.rxdata`**。
 
 ```bash
-python pkmn.py batch split --size 30      # 插件批次也会生成
-# 翻完
+python pkmn.py batch status
+python pkmn.py batch split --size 40      # RAW/插件工作单都会生成批次
+#   agent 逐条填 items[].dst；插件文案同样自己翻（禁止机翻接口），800–1000 条一轮
 python pkmn.py batch merge
-python pkmn.py plugin apply               # 写回 .rb + 编译回 PluginScripts.rxdata
-python pkmn.py plugin check
+python pkmn.py plugin apply               # 刷新 SCRIPT_TEXTS 缓存 + sentences writeback
+python pkmn.py compile                    # 编译语言包，插件文案随语言包生效
+python pkmn.py plugin check               # 缺失 / 未翻 / 控制码校检 → qa_plugin.md
 ```
 
-`plugin apply` 会自动备份 `.rb` 与容器；已有容器时编译回
-`Data/PluginScripts.rxdata`。`plugin check` 报告仍含拉丁字母的 `_INTL` 字符串与
-控制码数量不一致的条目。
+- `plugin compile` 只打印说明（不再编译 `PluginScripts.rxdata`）；请看 `python pkmn.py compile`。
+- 翻译规则见 `assets/prompts/plugin.md`。
 
-> 只翻了插件、没编译回容器 = 游戏里看不到变化。`plugin apply` 已包含编译；
-> 手工改过 `.rb` 的话再跑一次 `plugin compile`。
+### 6.2 脚本 / 插件硬编码可见文本：`rawtext` 显示期映射脚本
+
+没被 `_INTL` 包起来、却会显示给玩家的硬编码文本（`pbMessage("…")`、
+`pbConfirmMessageSerious("…")`、`.text = "…"`、`commands = ["…"]`、
+`Window_CommandPokemon.new(["…"])` 等）用 `rawtext` 流程：
+
+```bash
+python pkmn.py rawtext extract            # 扫描 → Text_chinese_cache/RAW_TEXTS.json
+python pkmn.py batch status
+python pkmn.py batch split --size 40      # RAW_TEXTS 批次
+#   agent 逐条填 items[].dst（键 = 原文，值 = 中文；800–1000 条一轮）
+python pkmn.py batch merge
+python pkmn.py rawtext apply              # 生成并安装 RawTextTranslator 映射脚本
+python pkmn.py rawtext check              # 待翻 / 新增未入工作单 → qa_rawtext.md
+```
+
+- 译文规则见 `assets/prompts/rawtext.md`：控制码 / 占位符原样保留，界面短句，键不动。
+- `rawtext apply` 生成 `Data/Scripts/022_custom/997_RawTextTranslator.rb`（或
+  `Scripts.rxdata` 的 `RawTextTranslator` 条目），只在 `pbDrawTextPositions`、窗口 `text=`、
+  命令列表、`drawTextEx`、伙伴名等**显示路径**上按 `TABLE[原文]` 替换成中文；
+  **不改变任何内部索引 / 变量 / 存档**，只有当前语言是中文时启用。
+- 旧脚本 / rxdata 写入前备份到 `<temp>/backups/`；支持外部覆盖
+  `Text_chinese_game/RawTextTranslator_Extra.txt`（`原文=译文` 每行一条）。
+- 改译文后重新 `rawtext apply` 即可；新增硬编码文本重跑 `rawtext extract`（已有译文保留）。
 
 ## 第 7 步：全量校检
 
@@ -458,9 +497,9 @@ python pkmn.py install --font "D:/fonts/思源黑体.ttf"
 ├── chars/
 │   ├── speakers.json     说话人统计
 │   └── characters.json   角色卡
-├── plugin/work/          插件 _INTL 工作单
+├── rawtext/              硬编码文本提取 / apply 报告
 ├── batches/              当前批次（每次 split 会清空重建）
-└── reports/              所有校检报告
+└── reports/              所有校检报告（含 qa_rawtext.md）
 ```
 
 翻译缓存与译文文件仍在游戏目录（与工具原生布局一致）：
@@ -472,7 +511,8 @@ Text_chinese_game/
 └── 翻译中间文件/
     ├── EVENT_TEXTS_cache.json
     └── EVENT_TEXTS_translated_report.txt
-Text_chinese_cache/        ← 手工翻译工作单
+Text_chinese_cache/        ← 手工翻译工作单（含 RAW_TEXTS.json / SCRIPT_TEXTS.json）
+temp*/                     ← 本技能临时目录（staging / backups / rgssad 中转）
 ```
 
 换机器 / 中断后继续：
@@ -497,9 +537,9 @@ python pkmn.py batch split
 | `lib/scripts/chinese text manager*/` | 七个世代的中文文本处理插件 |
 | `lib/scripts/essentials_base/` | v16–v22 函数指纹基准 |
 | `lib/萝莉体.ttf` | 默认中文字体 |
-| `scripts/` | 本技能的命令行实现（含 `rgssad.py` 资源解包） |
+| `scripts/` | 本技能的命令行实现（含 `rgssad.py` 资源解包、`rawtext.py` 硬编码映射） |
 | `tools/` | 可选：放修改版 `RPGMakerDecrypter-GUI.exe` |
-| `assets/prompts/` | 分类翻译规程（`style.md` 为风格修复总则） |
+| `assets/prompts/` | 分类翻译规程（`style.md` 为风格修复总则，`rawtext.md` 为硬编码映射） |
 | `assets/characters/character_card_template.json` | 角色卡模板 |
 
 # 常见坑
@@ -516,8 +556,10 @@ python pkmn.py batch split
   该处保留原文并注明。
 - **整句留外文专名图省事**：人名、书名、公司名、音乐名、地名的中文一个都不译，校检里
   「疑似未翻译」会堆一片，实机读起来像半成品。专名先查术语表，没有再定译。
-- **插件只改 `.rb` 不编译回容器**：游戏读的是 `PluginScripts.rxdata`，改了等于没改。
-- **`plugin check` 剩很多英文**：先确认这些是不是资源路径/作者名/版本号，是就白名单，不是就补翻。
+- **插件源码改了一大圈却没进语言包**：现在流程不写插件 `.rb`；`plugin extract` 补 `SCRIPT_TEXTS.txt` → 翻 → `plugin apply` → `compile`，否则游戏看不到变化。
+- **`plugin check` 剩很多英文**：先确认这些是不是资源路径 / 作者名 / 版本号 / 索引图片名（`load_bitmap(..., _INTL("memo"))` 刻意保留原文），不是就补翻并 `compile`。
+- **硬编码文本没翻 / 翻了不改内部值**：走 `rawtext extract → 翻译 → rawtext apply`，只在显示时映射，别去改 `pbMessage("…")` / 命令键名 / 资源索引。
+- **备份和临时文件又散在 `Data/`**：所有备份在 `<temp>/backups/`、原子写中转在 `<temp>/staging/`；看到游戏目录有 `.bak`/`.orig`/`.tmp` 说明绕过了 `temp_store`。
 - **v16 读不出版本号**：正常。看 `detect` 的 `detected_by=fingerprint`，不要手动改成 v22。
 - **加密游戏（`.rgssad`）先看 `doctor`**：它会自动解包并只补缺失文件。
   不要手工把旧资源覆盖进 `Data` / `Scripts`；默认不覆盖是有意为之。
@@ -538,4 +580,6 @@ python pkmn.py batch split
 - 角色卡里 major / supporting 全部有 `speech_style`、`name_policy`、`evidence`。
 - 全量校检只剩「术语表规定保留的条目」这类可接受项；风格层按 `style.md` 复查过，
   且没有为凑改动量拆句、加语气词。
+- 插件 `_INTL` 全部进 `SCRIPT_TEXTS.txt` 且已翻；硬编码可见文本 `rawtext check` 0 待翻，
+  映射脚本已安装；索引图片 `_INTL` 保持原文。
 - 编译后进游戏实机看一段剧情：像中文、像这个角色说的话，不像翻译。

@@ -11,7 +11,7 @@
 
 ## 分类型处理
 
-### 界面文案（SCRIPT_TEXTS、插件 PLUGIN）
+### 界面文案（SCRIPT_TEXTS，含插件 _INTL；硬编码可见文本见 rawtext.md）
 
 - 短。按钮 2–4 字，菜单 2–6 字，提示 1 句。
 - 用中文游戏惯用语：

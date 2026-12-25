@@ -18,6 +18,7 @@ import os
 import re
 
 import config
+import temp_store as TS
 from logger import get_logger
 
 from cache import atomic_replace
@@ -151,7 +152,7 @@ def save_snapshot(terms):
         "count":    len(terms),
         "terms":    {k: v for k, v in sorted(terms.items())},
     }
-    tmp = SNAPSHOT_FILE + ".tmp"
+    tmp = TS.staged_tmp(SNAPSHOT_FILE)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     atomic_replace(tmp, SNAPSHOT_FILE)
@@ -551,7 +552,7 @@ def _insert_manual_term(src, dst):
 
 
 def _atomic_write(path, text):
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     atomic_replace(tmp, path)

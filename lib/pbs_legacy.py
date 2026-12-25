@@ -38,6 +38,7 @@ import rmarshal
 from rmarshal import RHash
 
 import pbs_edit as PE
+import temp_store as TS
 
 FAMILIES = ("v16", "v17", "v18")
 
@@ -1552,9 +1553,8 @@ def _q(s: Any) -> str:
 
 
 def _backup(path: str) -> None:
-    if os.path.isfile(path) and not os.path.isfile(path + ".orig"):
-        import shutil
-        shutil.copy2(path, path + ".orig")
+    """第一次写前把原文件备份到 `<temp>/backups/`（不再在 Data 里留 .orig）。"""
+    TS.backup_once(path, tag="orig")
 
 
 def _save(path: str, obj: Any) -> None:

@@ -30,6 +30,7 @@ from rubymarshal.writer import write as _rb_write
 from rubymarshal.classes import UserDef
 
 import game_scripts as GS
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("intl_text")
@@ -727,9 +728,8 @@ def extract_text(game_dir, out_path=None, emit=None, backup=True, split=True):
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     bak = None
     if os.path.isfile(out) and backup:
-        bak = f"{out}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        shutil.copyfile(out, bak)
-        say(f"[提取] 原文件已备份：{os.path.basename(bak)}")
+        bak = TS.backup_copy(out, game_dir, tag="extract")
+        say(f"[提取] 原文件已备份：{_shown(bak, game_dir)}")
     with open(out, "wb") as f:
         f.write(b"\xef\xbb\xbf")                     # 与游戏一致：写 BOM
         f.write(text.encode("utf-8"))
@@ -1196,10 +1196,9 @@ def compile_split(game_dir, paths, emit=None, backup=True, out_paths=None):
 
         bak = None
         if os.path.isfile(out) and backup:
-            bak = f"{out}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-            shutil.copyfile(out, bak)
-            say(f"[编译] 原文件已备份：{os.path.basename(bak)}")
-        tmp = out + ".tmp"
+            bak = TS.backup_copy(out, game_dir, tag="compile")
+            say(f"[编译] 原文件已备份：{_shown(bak, game_dir)}")
+        tmp = TS.staged_tmp(out, game_dir)
         with open(tmp, "wb") as f:
             _rb_write(f, table)
         os.replace(tmp, out)
@@ -1303,10 +1302,9 @@ def compile_text(game_dir, input_path, out_path=None, emit=None, backup=True):
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     bak = None
     if os.path.isfile(out) and backup:
-        bak = f"{out}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        shutil.copyfile(out, bak)
-        say(f"[编译] 原文件已备份：{os.path.basename(bak)}")
-    tmp = out + ".tmp"
+        bak = TS.backup_copy(out, game_dir, tag="compile")
+        say(f"[编译] 原文件已备份：{_shown(bak, game_dir)}")
+    tmp = TS.staged_tmp(out, game_dir)
     with open(tmp, "wb") as f:
         _rb_write(f, table)
     os.replace(tmp, out)
@@ -1422,3 +1420,94 @@ def _merged_summary(merged):
         label = TYPE_NAMES.get(sid, str(sid)) if kind is None else "地图事件"
         parts.append(f"{label} {n}")
     return "、".join(parts[:8]) + ("…" if len(parts) > 8 else "")
+
+
+# ================================================================
+# SCRIPT_TEXTS：把插件/脚本里缺失的 `_INTL` 原文补进源文本
+# ================================================================
+_SCRIPT_TEXTS_SEC_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+def script_text_keys(path):
+    """读 SCRIPT_TEXTS.txt 源文本已经有的键（归一化后，set[str]）。"""
+    import parser as P
+    if not path or not os.path.isfile(path):
+        return set()
+    try:
+        lines, _nl = P.read_file(path, "utf-8-sig")
+        entries, _special = P.extract_entries(lines)
+    except Exception:
+        return set()
+    # 文本文件里的 `<<n>>` / `<<[>>` 是换行 / 括号的转义写法；游戏里运行时
+    # 的键是还原后的字符串，这里必须 denormalize 后再统一归一化才能对上。
+    return {string_to_key(denormalize_value(src))
+            for _ln, src in entries if src}
+
+
+def append_script_text_entries(path, entries):
+    """把缺失的 `_INTL` 原文补进 SCRIPT_TEXTS.txt（每项原文 + 原文两行）。
+
+    保留 BOM / 原换行风格 / 原有区块；写前把原文件备份到 spawn 的
+    `<game>/temp*/backups/`。返回实际追加的条目列表。
+    """
+    items = [str(x) for x in (entries or []) if str(x or "").strip()]
+    if not items:
+        return []
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig" if bom else "utf-8", "replace")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    had_trailing = text.endswith(("\n", "\r"))
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if had_trailing and lines and lines[-1] == "":
+        lines.pop()
+
+    header = None
+    for i, line in enumerate(lines):
+        m = _SCRIPT_TEXTS_SEC_RE.match(line)
+        if m and m.group(1).strip().upper() in ("SCRIPT_TEXTS", "24"):
+            header = i
+    if header is None:
+        if lines and lines[-1].strip():
+            lines.extend(["", "#-------------------------------"])
+        lines.append("[SCRIPT_TEXTS]")
+        insert_at = len(lines)
+    else:
+        insert_at = len(lines)
+        for j in range(header + 1, len(lines)):
+            s = lines[j].strip()
+            if _SCRIPT_TEXTS_SEC_RE.match(lines[j]) or \
+                    re.match(r"^#[-=]{3,}$", s):
+                insert_at = j
+                break
+
+    add_lines = []
+    added = []
+    seen = script_text_keys(path)
+    for item in items:
+        key = string_to_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        val = normalize_value(item)
+        add_lines.extend([val, val])
+        added.append(item)
+    if not added:
+        return []
+
+    lines[insert_at:insert_at] = add_lines
+    out = newline.join(lines) + newline
+    if bom:
+        data = b"\xef\xbb\xbf" + out.encode("utf-8")
+    else:
+        data = out.encode("utf-8")
+    try:
+        TS.backup_copy(path, tag="scripttexts")
+    except OSError:
+        pass
+    tmp = TS.staged_tmp(path)
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+    return added

@@ -10,6 +10,7 @@ import os
 import re
 
 import config
+import temp_store as TS
 from logger import get_logger, log_once
 
 log = get_logger("prefix_dict")
@@ -87,7 +88,7 @@ def _load():
 
 def _save():
     """原子写回。"""
-    tmp = DICT_FILE + ".tmp"
+    tmp = TS.staged_tmp(DICT_FILE)
     data = {
         "version": 1,
         "entries": _entries,

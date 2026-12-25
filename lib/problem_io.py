@@ -47,6 +47,8 @@ import glob
 import json
 import os
 
+import temp_store as TS
+
 from logger import get_logger
 
 log = get_logger("problem_io")
@@ -194,7 +196,7 @@ def hit_terms_for(src_text, section=None):
 # ================================================================
 def _write_json(path, data):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     from cache import atomic_replace

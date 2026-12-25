@@ -12,6 +12,7 @@ import re
 import sys
 
 import config
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("settings")
@@ -441,7 +442,7 @@ def _read_source():
 
 
 def _write_source(text):
-    tmp = CONFIG_PATH + ".tmp"
+    tmp = TS.staged_tmp(CONFIG_PATH)
     # ★ newline="" 禁止换行转换：Windows 上默认会把 \n 写成 \r\n，
     #   内容虽然没变，git 却会认为 config.py 被改过（提交时全是换行噪音）。
     with open(tmp, "w", encoding="utf-8", newline="") as f:
@@ -476,7 +477,7 @@ def _load_user_overrides():
 
 
 def _save_user_overrides(data):
-    tmp = USER_CONFIG_PATH + ".tmp"
+    tmp = TS.staged_tmp(USER_CONFIG_PATH)
     # newline="" 同上：避免 Windows 上写成 CRLF
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)

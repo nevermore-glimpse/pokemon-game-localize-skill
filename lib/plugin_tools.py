@@ -26,6 +26,7 @@ from rubymarshal.classes import Symbol
 
 import config
 import game_scripts as GS
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("plugin_tools")
@@ -390,8 +391,13 @@ def _all_rb_files(plugin_dir_path):
             p = os.path.join(path, name)
             r = f"{rel}/{name}" if rel else name
             if os.path.isdir(p):
-                dirs.append((p, r))
-            elif ".rb" in name:
+                # ★ backup_pkmn 是本工具的备份目录，里面的 .rb.bak 也是
+                #   "名字含 .rb"，游戏 Dir.all 会把它当脚本加载（重复定义
+                #   alias → SystemStackError）。这里只跳过我们自己的备份目录
+                #   （游戏读的是编译后的 rxdata，备份不进 rxdata 即可）。
+                if name not in ("backup_pkmn", "__pycache__"):
+                    dirs.append((p, r))
+            elif ".rb" in name and not name.endswith(".bak"):
                 out.append(r)
         for p, r in dirs:                 # 子目录排在本层文件之后
             walk(p, r)
@@ -575,10 +581,8 @@ def compile_plugins(game_dir, emit=None, backup=True, out_path=None):
     out = out_path or plugin_scripts_path(game_dir)
     bak = None
     if out_path is None and os.path.isfile(out) and backup:
-        bak = f"{out}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        shutil.copyfile(out, bak)
-        say(f"[插件] 原 PluginScripts.rxdata 已备份："
-            f"{os.path.basename(bak)}")
+        bak = TS.backup_copy(out, game_dir, tag="pluginsrx")
+        say(f"[插件] 原 PluginScripts.rxdata 已备份：{bak}")
 
     # ★★ 保留「只在 rxdata、不在 Plugins/ 里」的插件
     # ── 这份文件是**整包替换**：光靠 Plugins/ 目录重建会丢掉那些「没有
@@ -621,7 +625,7 @@ def compile_plugins(game_dir, emit=None, backup=True, out_path=None):
                     f"「Plugins/ 目录里没有」的插件："
                     f"{'、'.join(kept_orphans)}")
 
-    tmp = out + ".tmp"
+    tmp = TS.staged_tmp(out, game_dir)
     with open(tmp, "wb") as f:
         GS._rb_write_safe(f, scripts)
     os.replace(tmp, out)
@@ -1348,9 +1352,8 @@ def _inject_into_scripts(mode, path, body, say):
             f"{len(kept) + 1} 条）")
     kept.insert(at, entry)
 
-    bak = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-    shutil.copyfile(path, bak)
-    tmp = path + ".tmp"
+    bak = TS.backup_copy(path, tag="inject")
+    tmp = TS.staged_tmp(path)
     with open(tmp, "wb") as f:
         GS._rb_write_safe(f, kept)
     os.replace(tmp, path)
@@ -1478,9 +1481,8 @@ def remove_script_plugin(game_dir, emit=None):
         n = len(obj) - len(kept)
         if not n:
             continue
-        bak = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        shutil.copyfile(path, bak)
-        tmp = path + ".tmp"
+        bak = TS.backup_copy(path, game_dir, tag="restore")
+        tmp = TS.staged_tmp(path, game_dir)
         with open(tmp, "wb") as f:
             GS._rb_write_safe(f, kept)
         os.replace(tmp, path)

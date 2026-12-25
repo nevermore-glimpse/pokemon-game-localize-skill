@@ -11,6 +11,7 @@ import os
 import re
 
 import config
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("auto_terms")
@@ -230,7 +231,7 @@ def merge_into_term_dict(new_terms, conflicts_out=None):
 def _atomic_write(path, text):
     """原子写回（复用 cache.atomic_replace：Windows 上带占用重试）。"""
     from cache import atomic_replace
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
     atomic_replace(tmp, path)

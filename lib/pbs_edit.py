@@ -22,7 +22,7 @@ PBS 编辑 —— 把游戏 Data/*.dat 提取成 PBS/*.txt、编辑后再编译�
 ## 目录约定
 
 提取结果放 **游戏根目录下的 PBS 文件夹**（没有就新建）；编译写回 Data/ 同名
-.dat，第一次编译前先把原文件复制成 ``.dat.orig`` 留底。
+.dat，第一次编译前先把原文件备份到游戏临时目录（`<temp>/backups/Data/*.orig`）留底。
 
 依赖：rmarshal（Ruby Marshal 读写）、essentials_base（版本识别，可选）。
 """
@@ -34,6 +34,7 @@ import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
 import rmarshal
+import temp_store as TS
 from rmarshal import RObject, RSymbol, RHash
 
 # ---------------------------------------------------------------------------
@@ -3098,16 +3099,13 @@ def _build_object(cls: str, family: str, orig_by_id: Dict[str, RObject],
 
 def _write_dat(path: str, rows: List[Tuple[RObject, Any, Optional[int]]],
                keymode: str, dual: bool, cls: str) -> Tuple[bool, str]:
-    """把编译结果写回 .dat（第一次编译前留 .orig）。
+    """把编译结果写回 .dat（第一次编译前备份到 temp/backups/*.orig）。
 
     rows = [(对象, 顶层键, 编号), ...]；顶层键可以是 Symbol / 整数 / 数组
     （v19+ 的 Trainer 就是用 [类型, 名字, 版本] 数组当键的）。
     """
     try:
-        if os.path.isfile(path):
-            orig = path + ".orig"
-            if not os.path.isfile(orig):
-                shutil.copy2(path, orig)
+        TS.backup_once(path, tag="orig")
         pairs = []
         for i, (obj, key, num) in enumerate(rows):
             if keymode == "idnum":
@@ -3375,8 +3373,7 @@ def compile_town_map(spec: dict, family: str, game_root: str,
                 data.append([None, None, []])
             data[i] = [name, fname, points]
         try:
-            if os.path.isfile(dat_path) and not os.path.isfile(dat_path + ".orig"):
-                shutil.copy2(dat_path, dat_path + ".orig")
+            TS.backup_once(dat_path, tag="orig")
             with open(dat_path, "wb") as f:
                 f.write(rmarshal.dumps(data))
             return True, "", "%d 个区域" % len(data)
@@ -3451,8 +3448,7 @@ def compile_connections(spec: dict, family: str, game_root: str,
                 rec.append(_int(x))
         records.append(rec)
     try:
-        if os.path.isfile(dat_path) and not os.path.isfile(dat_path + ".orig"):
-            shutil.copy2(dat_path, dat_path + ".orig")
+        TS.backup_once(dat_path, tag="orig")
         with open(dat_path, "wb") as f:
             f.write(rmarshal.dumps(records))
         return True, "", "%d 条" % len(records)
@@ -3483,8 +3479,7 @@ def compile_regional(spec: dict, family: str, game_root: str,
             if x:
                 cur.append(RSymbol(x))
     try:
-        if os.path.isfile(dat_path) and not os.path.isfile(dat_path + ".orig"):
-            shutil.copy2(dat_path, dat_path + ".orig")
+        TS.backup_once(dat_path, tag="orig")
         with open(dat_path, "wb") as f:
             f.write(rmarshal.dumps(lists))
         return True, "", "%d 个图鉴" % len(lists)
@@ -3519,8 +3514,7 @@ def compile_phone(spec: dict, family: str, game_root: str,
         obj = RObject("PhoneDatabase")
         obj.ivars = ivars
         try:
-            if os.path.isfile(dat_path) and not os.path.isfile(dat_path + ".orig"):
-                shutil.copy2(dat_path, dat_path + ".orig")
+            TS.backup_once(dat_path, tag="orig")
             with open(dat_path, "wb") as f:
                 f.write(rmarshal.dumps(obj))
             return True, "", "%d 组" % len(ivars)
@@ -3804,8 +3798,7 @@ def compile_facility(spec: dict, family: str, game_root: str,
         is_default = sec.name == "DefaultTrainerList"
         rows.append([btt, btp, challenges, tfile, pfile, is_default])
     try:
-        if os.path.isfile(dat_path) and not os.path.isfile(dat_path + ".orig"):
-            shutil.copy2(dat_path, dat_path + ".orig")
+        TS.backup_once(dat_path, tag="orig")
         with open(dat_path, "wb") as f:
             f.write(rmarshal.dumps(rows))
         return True, "", "%d 组" % len(rows)

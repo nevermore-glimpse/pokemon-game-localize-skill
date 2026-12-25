@@ -1,8 +1,8 @@
 Name       = 中文文本处理
 Version    = 2.0.0
-Essentials = 19.1
 Link       = https://bbs.pokefans.cn/threads/20-1-21-11-1-6.223/
 Credits    = 木亦会枯,楠楠楠小鸟
+# Essentials = 19.1  ← 19.1 版 PluginManager 不认识该 meta 键，写了会让 register 排序崩溃，故注释掉
 
 #=====================================================================
 # Change log

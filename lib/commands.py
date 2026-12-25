@@ -24,6 +24,7 @@ import processor as PR
 import replacement as REPL
 import restoration as RESTORE
 import settings
+import temp_store as TS
 import translator as T
 from cache import Cache, atomic_replace, load_edits, reference_translations
 from logger import get_logger, log_once, reset_once
@@ -220,7 +221,7 @@ def save_report_edit_and_apply(src, dst, src_path=None):
         new_line = indent + (dst or "")
         if out_lines[idx] != new_line:
             out_lines[idx] = new_line
-            tmp = out_path + ".tmp"
+            tmp = TS.staged_tmp(out_path)
             with open(tmp, "w", encoding=config.OUTPUT_ENCODING,
                       newline="") as f:
                 f.write(out_nl.join(out_lines))
@@ -367,7 +368,7 @@ def apply_manual_edits(paths):
             continue
 
         try:
-            tmp = out_path + ".tmp"
+            tmp = TS.staged_tmp(out_path)
             with open(tmp, "w", encoding=config.OUTPUT_ENCODING,
                       newline="") as f:
                 f.write(out_nl.join(out_lines))
@@ -465,7 +466,7 @@ def save_term_conflicts(data, path=None):
     p = path or _conflict_path()
     try:
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
-        tmp = p + ".tmp"
+        tmp = TS.staged_tmp(p)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data or {}, f, ensure_ascii=False, indent=2)
         atomic_replace(tmp, p)
@@ -843,7 +844,7 @@ def _write_term_stats(src_path, stat_batches):
     }
     aux = config.aux_dir(src_path, create=True)
     path = os.path.join(aux, "terms_stats.json")
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     atomic_replace(tmp, path)
@@ -3111,7 +3112,7 @@ def reflow_paths(paths, newline_cfg=None, space_cfg=None, blocks=None):
         try:
             # ★ newline=""：原样写回，别让 Windows 文本模式把 \n 变成 \r\n
             #   —— 否则「只重排选中区块」时未选中的行也会跟着变行尾。
-            tmp = out_path + ".tmp"
+            tmp = TS.staged_tmp(out_path)
             with open(tmp, "w", encoding=config.OUTPUT_ENCODING,
                       newline="") as f:
                 f.write(out_nl.join(out_lines))

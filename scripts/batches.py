@@ -92,6 +92,41 @@ def _line_map(data, typ):
     return out
 
 
+def _source_sequence(data, typ):
+    """读取源文本文件（EVENT_TEXTS.txt / SCRIPT_TEXTS.txt …）的完整条目顺序。
+
+    句子缓存工作单只保存待翻条目，不能拿它当上下文；这里直接读 `data["file"]`
+    指向的源文本，返回 [{"src", "line"}, ...]（line 为该条目译文行 1 起）。
+    """
+    path = str(data.get("file") or "")
+    if typ in ("plugin", "rawtext") or not path or not os.path.isfile(path):
+        return []
+    try:
+        _lines, entries, _special, _nl = CM.text_entries(path)
+    except Exception:
+        return []
+    return [{"src": src, "line": ln + 1} for ln, src in entries if src]
+
+
+def _dst_lookup(data, old_dst=None, src_file_abs=""):
+    """原文 → 已有译文：工作单已填值 + 翻译缓存 + 未合并批次里已填的 dst。"""
+    out = {}
+    cache_path = str(data.get("cache") or "")
+    if cache_path and os.path.isfile(cache_path):
+        cached = CM.json_read(cache_path, {}) or {}
+        if isinstance(cached, dict):
+            for k, v in cached.items():
+                if str(v or "").strip():
+                    out[str(k)] = str(v)
+    for k, v in (data.get("items") or {}).items():
+        if str(v or "").strip():
+            out[str(k)] = str(v)
+    for (sf, k), v in (old_dst or {}).items():
+        if sf == src_file_abs and str(v or "").strip():
+            out.setdefault(str(k), str(v))
+    return out
+
+
 def _instructions(section):
     sec = str(section or "").upper()
     base = ("逐条翻译 items 的 src，把中文写进 dst。\n"
@@ -105,8 +140,11 @@ def _instructions(section):
     if sec == "EVENT_TEXTS":
         base += ("· 这是剧情对话。先看 speaker 和 characters 里的角色卡，"
                  "用该角色的口吻、称呼、句尾习惯来译；同一角色前后必须一致。\n"
-                 "· context 是同一文件里紧邻的前文（原文 ⇒ 译文），只用来接指代、"
-                 "语气和话轮，不要重复翻译、不要输出。\n"
+                 "· context 是从源文本文件 EVENT_TEXTS.txt 里当前批次之前的位置"
+                 "直接读取的前文（原文 ⇒ 已有译文），只用来接指代、语气和话轮，"
+                 "不要重复翻译、不要输出。\n"
+                 "· 动手前先打开 `file` / `context_file` 指向的源文本文件，"
+                 "对照上下文再填序列化缓存；不要只看句子缓存工作单。\n"
                  "· 台词里的专有名词、地名、招式名照术语表；人名照角色卡的 name_policy。\n")
     elif sec in ("ITEM_DESCRIPTIONS", "ABILITY_DESCRIPTIONS",
                  "MOVE_DESCRIPTIONS", "POKEDEX_ENTRIES"):
@@ -118,10 +156,15 @@ def _instructions(section):
         base += ("· 这是专有名词。优先用官方简中译名；术语表 / known 里已有的一律照用。\n"
                  "· 译文只写名字本身，不要加解释、括号或标点。\n")
     elif sec == "SCRIPT_TEXTS":
-        base += ("· 这是脚本界面文案。短语要短、能塞进原 UI；"
-                 "按钮 / 菜单用中文游戏惯用说法。\n")
+        base += ("· 这是脚本 / 插件界面文案。短语要短、能塞进原 UI；"
+                 "按钮 / 菜单用中文游戏惯用说法。\n"
+                 "· 上下文直接从源文本文件 SCRIPT_TEXTS.txt 读取；条目相邻位置"
+                 "就是它在游戏里的前后界面文案，先读源文件再填缓存。\n")
     elif sec == "PLUGIN":
         base += ("· 这是插件界面文案。保持简短；变量占位符（{1}、%s、#{…}）原样保留。\n")
+    elif sec == "RAW_TEXTS":
+        base += ("· 这是脚本 / 插件里硬编码显示的文案，只用于生成显示时映射脚本，"
+                 "不得改内部索引值。短句、界面口吻；控制码与占位符原样保留。\n")
     return base
 
 
@@ -176,6 +219,11 @@ def split(game, file=None, size=40, context=6):
         section = str(data.get("section") or "")
         all_keys = list(items.keys())
         line_map = _line_map(data, typ)
+        source_seq = _source_sequence(data, typ)
+        seq_index = {}
+        for si, entry in enumerate(source_seq):
+            seq_index.setdefault(entry["src"], si)
+        dst_map = _dst_lookup(data, old_dst, os.path.abspath(wp))
         stem = os.path.splitext(os.path.basename(wp))[0]
         max_chars = _batch_size_chars(section)
         batches = []
@@ -202,7 +250,9 @@ def split(game, file=None, size=40, context=6):
                     speakers.append(spk)
                 lk = str(src).split(":", 1)[0] if typ == "term" else src
                 line = line_map.get(lk, 0)
-                if typ == "plugin":
+                if source_seq and lk in seq_index:
+                    line = source_seq[seq_index[lk]]["line"]
+                if typ in ("plugin", "rawtext"):
                     meta = (data.get("meta") or {}).get(k) or {}
                     line = (meta.get("lines") or [0])[0]
                 entries.append({"key": k, "src": src, "speaker": spk,
@@ -210,7 +260,18 @@ def split(game, file=None, size=40, context=6):
                                     (os.path.abspath(wp), k), "")})
             pos = all_keys.index(group[0]) if group and group[0] in all_keys else 0
             ctx = []
-            if typ != "plugin":
+            if source_seq and group and group[0] in seq_index:
+                # 从源文本文件读取上下文：前文按源文件真实顺序取，已翻过的
+                # 用工作单/缓存里的译文补上，而不是只看工作单里剩下的条目。
+                start = seq_index.get(group[0], 0)
+                for entry in source_seq[max(0, start - context):start]:
+                    ctx.append({
+                        "src": entry["src"],
+                        "dst": str(dst_map.get(entry["src"], "") or "").strip(),
+                        "line": entry["line"],
+                        "speaker": _speaker_of(entry["src"])
+                        if section == "EVENT_TEXTS" else ""})
+            elif typ not in ("plugin", "rawtext"):
                 for k in all_keys[max(0, pos - context):pos]:
                     src = k
                     dst = str(items.get(k) or "").strip()
@@ -231,6 +292,8 @@ def split(game, file=None, size=40, context=6):
             payload = {
                 "batch_id": "%s_%04d" % (stem, bi),
                 "source_file": os.path.abspath(wp),
+                "context_file": str(data.get("file") or "")
+                if source_seq else "",
                 "section": section,
                 "instructions": instr,
                 "glossary": glossary,

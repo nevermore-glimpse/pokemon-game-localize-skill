@@ -33,6 +33,7 @@ import os
 import re
 
 import config
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("replacement")
@@ -233,7 +234,7 @@ def save_preset(kind, name, rules):
     os.makedirs(d, exist_ok=True)
     safe = re.sub(r'[\\/:*?"<>|]', "_", str(name or "").strip()) or "preset"
     path = os.path.join(d, safe + ".json")
-    tmp = path + ".tmp"
+    tmp = TS.staged_tmp(path)
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         json.dump(_norm_rules(rules), f, ensure_ascii=False, indent=2)
     os.replace(tmp, path)

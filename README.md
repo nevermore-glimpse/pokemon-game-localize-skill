@@ -3,6 +3,11 @@
 术语库、七世代中文插件、字体、提示词和九步汉化流水线。
 给 agent 用的入口是 `SKILL.md`；给人看的入口是下面三条命令。
 
+v3.0 起：插件 `_INTL` 不再回填插件源码，缺失文案补进 `SCRIPT_TEXTS.txt` 后走语言包；
+脚本 / 插件里硬编码的用户可见文本走 `rawtext` 生成只在显示时生效的中文映射脚本
+（`RawTextTranslator`，不改内部索引）；资源 / 图片索引类 `_INTL` 保持原文；
+所有临时与备份文件统一放到临时目录（`temp*/backups/`、`temp*/staging/`）。
+
 ## 硬性约束
 
 - **译文只能由使用本技能的 agent 模型自己写。** 不得调用任何机翻接口、
@@ -18,13 +23,19 @@
 python pkmn.py doctor                  # 环境 + 游戏自检（检测到 .rgssad 会自动解包）
 python pkmn.py resources               # 手动解包加密资源
 python pkmn.py status                  # 汉化进度
+python pkmn.py plugin extract          # 插件 _INTL → 补 SCRIPT_TEXTS 缓存（不回填 .rb）
+python pkmn.py rawtext extract         # 硬编码可见文本 → RAW_TEXTS 工作单
+python pkmn.py rawtext apply           # 生成/安装 RawTextTranslator 显示期映射脚本
+python pkmn.py rawtext check           # 硬编码文本待翻 / 新增漏项校检
 python pkmn.py --help                  # 全部子命令
 ```
 
 游戏目录默认取当前工作目录；不在游戏根目录时加 `--game "<游戏目录>"`。
 
-临时文件统一放 `<工作目录>/temp/`；如果 `temp` 已存在，就用 `temp1`，
-再占用就 `temp2`。不覆盖、不改名已有目录。路径用：
+临时文件统一放本技能建立的临时目录（游戏侧 `<游戏>/temp`、技能工作区 `temp`）；
+如果 `temp` 已存在但不是本技能建的，就用 `temp1`，再占用就 `temp2`。
+不覆盖、不改名已有目录；旧文件备份写到 `<临时目录>/backups/`，原子写中转在
+`<临时目录>/staging/`，不在 `Data/`、`Plugins/`、`Text_*` 旁边留 `.bak`/`.orig`/`.tmp`。路径用：
 
 ```bash
 python pkmn.py temp
@@ -61,8 +72,8 @@ python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/s
 | --- | --- |
 | `pkmn.py` | 启动器，检查 Python 3.9+ 与依赖 |
 | `lib/` | 工具本体、术语库、插件本体、字体、提示词、参考译文 |
-| `scripts/` | 命令行实现（含 RGSS 加密资源解包） |
-| `assets/prompts/` | 分类翻译规程 |
+| `scripts/` | 命令行实现（含 RGSS 资源解包、`rawtext.py` 硬编码显示期映射） |
+| `assets/prompts/` | 分类翻译规程（含 `plugin.md`、`rawtext.md`） |
 | `assets/characters/` | 角色卡模板 |
 | `references/` | 格式与角色卡说明 |
 | `runtime/` | 可选便携环境（默认不附带） |

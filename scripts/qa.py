@@ -239,12 +239,17 @@ def check_shift(game, limit=80):
 
 def check_plugin(game):
     got = PI.check(game)
-    body = ["- 未翻 `_INTL` 字符串：%d" % got["leftover"],
-            "- 控制码不一致：%d" % got["control_mismatch"]]
+    body = ["- 插件可译 `_INTL` 字符串：%d" % got.get("total", 0),
+            "- 未进 SCRIPT_TEXTS.txt（需补源文本）：%d" % got.get(
+                "missing", got["leftover"]),
+            "- 已进 SCRIPT_TEXTS.txt 但未翻：%d" % got.get("untranslated", 0),
+            "- 合计待处理：%d" % got["leftover"],
+            "- 插件源码不回填（走 SCRIPT_TEXTS 语言包）"]
     for it in got["samples"][:50]:
-        body.append("- `%s` 行 %s：%s" % (
-            os.path.relpath(it["file"], game), it["lines"], it["key"][:160]))
-    for it in got["ctrl_samples"][:20]:
+        body.append("- [%s] `%s` 行 %s：%s" % (
+            it.get("kind", "未翻"), it["file"], it["lines"],
+            it["key"][:160]))
+    for it in got.get("ctrl_samples", [])[:20]:
         body.append("- 控制码：%s → %s（原 %s / 译 %s）" % (
             it["src"][:80], it["dst"][:80], it["src_ctrl"], it["dst_ctrl"]))
     _write_md(os.path.join(CM.reports_dir(game), "qa_plugin.md"),

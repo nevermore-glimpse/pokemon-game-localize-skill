@@ -40,6 +40,7 @@ import shutil
 import time
 
 import mini_data
+import temp_store as TS
 
 from logger import get_logger
 
@@ -560,7 +561,7 @@ def _install_mkxp_preload(game_dir, say, quiet=False):
 
     if has_ext and txt.strip() and txt.strip() not in ("{}", "{ }"):
         try:
-            shutil.copyfile(jp, jp + ".pkmn-debug-%s.bak" % _stamp())
+            TS.backup_copy(jp, game_dir, tag="mkxp")
         except OSError:
             pass
 

@@ -47,6 +47,7 @@ import time
 import config
 import essentials_base as EB
 import game_scripts as GS
+import temp_store as TS
 from logger import get_logger
 
 log = get_logger("debug_tool")
@@ -671,7 +672,7 @@ def add_antidebug_whitelist(code):
         return False, len(items)
     items.append(code)
     try:
-        tmp = ANTIDEBUG_WL_FILE + ".tmp"
+        tmp = TS.staged_tmp(ANTIDEBUG_WL_FILE)
         with io.open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "code": items}, f,
                       ensure_ascii=False, indent=2)
@@ -689,7 +690,7 @@ def remove_antidebug_whitelist(code):
     key = norm_code(code)
     rest = [x for x in items if norm_code(x) != key or norm_code(x) in builtin]
     try:
-        tmp = ANTIDEBUG_WL_FILE + ".tmp"
+        tmp = TS.staged_tmp(ANTIDEBUG_WL_FILE)
         with io.open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "code": rest}, f,
                       ensure_ascii=False, indent=2)
@@ -870,13 +871,10 @@ def _find_existing_backup(path):
 
     找到返回**最早**那份（它才是原始文件），没有返回 None。
     """
-    d = os.path.dirname(os.path.abspath(path))
-    pref = os.path.basename(path) + BAK_MARK
-    try:
-        hits = [os.path.join(d, f) for f in os.listdir(d)
-                if f.startswith(pref) and f.endswith(".bak")]
-    except OSError:
-        return None
+    want = os.path.abspath(path)
+    game = TS.guess_game(path)
+    hits = [bak for bak, target in TS.list_marked_backups(game, BAK_MARK)
+            if os.path.abspath(target) == want]
     hits.sort()
     return hits[0] if hits else None
 
@@ -906,14 +904,10 @@ def _backup(path, emit=None):
             emit(f"[DEBUG]   这个文件之前已备份过，直接复用、不再新建："
                  f"{os.path.basename(old)}")
         return old
-    bak = f"{path}{BAK_MARK}{_stamp()}.bak"
-    if os.path.exists(bak):
-        os.remove(bak)
-    os.rename(path, bak)              # ① 改名 → .bak 里是原始内容
-    shutil.copyfile(bak, path)        # ② 复制回来 → 原位置继续存在，供修改
+    bak = TS.marked_backup_copy(path, BAK_MARK)
     _backed_up[ap] = bak
     if emit:
-        emit(f"[DEBUG]   原文件已备份：{os.path.basename(bak)}")
+        emit(f"[DEBUG]   原文件已备份：{bak}")
     return bak
 
 
@@ -1002,22 +996,8 @@ def status(game_dir):
 
 
 def list_backups(game_dir):
-    """列出本工具做过的备份（可按名字认领）。"""
-    out = []
-    data = GS.data_dir(game_dir)
-    if not os.path.isdir(data):
-        return out
-    for f in sorted(os.listdir(data)):
-        if BAK_MARK in f and f.endswith(".bak"):
-            out.append(os.path.join(data, f))
-    # 解包成 .rb 的游戏：备份在 Data/Scripts 下面
-    sdir = GS.scripts_dir(game_dir)
-    if os.path.isdir(sdir):
-        for dp, _dn, fs in os.walk(sdir):
-            for f in sorted(fs):
-                if BAK_MARK in f and f.endswith(".bak"):
-                    out.append(os.path.join(dp, f))
-    return out
+    """列出本工具在技能临时目录做过的备份（可按名字认领）。"""
+    return [bak for bak, _target in TS.list_marked_backups(game_dir, BAK_MARK)]
 
 
 def restore(game_dir, emit=None):
@@ -1026,8 +1006,8 @@ def restore(game_dir, emit=None):
         if emit:
             emit(msg)
 
-    baks = list_backups(game_dir)
-    if not baks:
+    pairs = TS.list_marked_backups(game_dir, BAK_MARK)
+    if not pairs:
         say("[DEBUG] 没找到本工具做过的备份，无需还原")
         return {"ok": True, "restored": 0, "files": []}
 
@@ -1035,26 +1015,25 @@ def restore(game_dir, emit=None):
     #   取**最早**那份，它才是这个文件被打补丁之前的样子；
     #   较新的那几份是「已经改过一半」的中间状态，还原时直接删掉。
     by_target = {}
-    for bak in baks:
-        by_target.setdefault(bak.split(BAK_MARK)[0], []).append(bak)
+    for bak, target in pairs:
+        by_target.setdefault(os.path.abspath(target), []).append((bak, target))
 
     done = []
-    for target, group in by_target.items():
-        group.sort()                       # 名字里的时间戳决定先后
-        bak = group[0]
+    for _tkey, group in by_target.items():
+        group.sort(key=lambda kv: kv[0])   # 名字里的时间戳决定先后
+        bak, target = group[0]
         try:
-            # ★ 备份是「改名为 .bak」，还原就是反过来：
-            #   删掉改过的那份，再把 .bak 改名回原样 —— .bak 里是原始内容。
             if os.path.exists(target):
                 os.remove(target)
-            os.rename(bak, target)
+            shutil.copyfile(bak, target)
+            os.remove(bak)
             done.append(os.path.basename(target))
             say(f"[DEBUG] 已还原 {os.path.basename(target)}")
         except OSError as e:
             log.warning("还原 %s 失败：%s", bak, e)
             say(f"[DEBUG] ⚠ 还原 {os.path.basename(target)} 失败：{e}")
             continue
-        for extra in group[1:]:            # 多余的同名备份：删掉，别越积越多
+        for extra, _tg in group[1:]:       # 多余的同名备份：删掉，别越积越多
             try:
                 os.remove(extra)
             except OSError:
