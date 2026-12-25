@@ -15,6 +15,8 @@
 - `@sprites["msg"].text = "Good bye"`
 - `commands = ["Save", "Cancel"]`、`Window_CommandPokemon.new(["Yes", "No"])`
 - `pbDrawTextPositions(bitmap, [["Welcome!", x, y]])`
+- 各游戏自己拼的文本位置：`textpos.push(["Easy Mode", @viewport.width/2 - 30,
+  @sprites["textbox"].y - 15, :center, @baseColor, @shadowColor])`
 
 这些文本不能用语言包翻（语言包只认 `_INTL` 的原文键），也不能改内部索引
 （很多字符串同时是音频/动画键、事件脚本参数或存档数据）。做法是生成一份
@@ -27,6 +29,44 @@
   （或 `Scripts.rxdata` 里名为 `RawTextTranslator` 的条目）；
 - 生效方式：仅在文本绘制 / 窗口 `text=` / `text=` 赋值 / 命令列表 / 伙伴名等
   显示路径上查表替换；查不到就原样返回，**不改任何游戏内部索引、变量与存档**。
+
+## 怎么找（不写死函数名）
+
+不同游戏显示文本的函数 / 变量名差别很大，工具按下面几层找，**不固定具体入口名**：
+
+1. **语义名字**：方法名 / 变量名 / 赋值目标含 `text`、`message`、`label`、`caption`、
+   `title`、`hint`、`prompt`、`notice`、`hud`、`banner`、`command`、`menu`、`option`、
+   `choice`、`button` 等 UI 词，例如 `showHudBanner("…")`、`label = "…"`；
+   `get* / load* / format* / log*` 这类读取或日志前缀不当作显示调用。
+2. **变量传播**：传给显示调用或 `.text =` 的变量（如 `textpos`、`commands`），
+   它的 `var = [...]`、`var << [...]`、`var.push([...])`、`var.concat(...)` 都算文案。
+   例：同方法里 `textpos.push(["Easy Mode", …])` 后面传给 `pbDrawTextPositions(…, textpos)`。
+3. **数组 / 元素形态**：`var.push(["文案", x, y, :center, …])` 这类位置元组。
+4. **规则文件** `<游戏>/.pkmn_localize/rawtext/rules.json`（值支持 `*` 通配）：
+
+   ```json
+   {
+     "extra_calls": ["myRenderOverlay", "draw*Panel"],
+     "extra_vars": ["hudLines", "textpos*"],
+     "extra_assign": ["caption", "hud_title"],
+     "ignore": ["some_internal_key"],
+     "include_candidates": false
+   }
+   ```
+
+5. **发现模式**：
+
+   ```bash
+   python pkmn.py rawtext discover
+   ```
+
+   - 写 `.pkmn_localize/reports/rawtext_discover.md` 与 `.pkmn_localize/rawtext/discover.json`；
+   - 列出「像玩家文案但没命中上述上下文」的候选串、出现位置 / 语句、按上下文
+     （`call:xxx` / `push:var` / `assign:var`）排行，并给可直接粘贴的 rules.json 模板；
+   - 把确认是显示入口的上下文加进 `rules.json` 后重跑 `rawtext extract`；
+   - 确认所有候选都是可见文案时，可 `python pkmn.py rawtext extract --include-candidates`
+     一次性纳入工作单（仍受 `ignore` 约束）。
+   - `rawtext extract` 会在输出里给出未命中候选数量与规则文件路径。
 
 ## 只翻什么
 
@@ -61,7 +101,9 @@
 ## 流程
 
 ```bash
+python pkmn.py rawtext discover         # 可选：看候选串 / 上下文排行 / rules.json 模板
 python pkmn.py rawtext extract          # 扫描脚本/插件 → RAW_TEXTS.json 工作单
+#   若候选里确有可见文案未收录：补 rules.json 重跑，或 extract --include-candidates
 python pkmn.py batch status             # 看待翻量与建议轮次
 python pkmn.py batch split --size 40    # 生成批次（instructions 已含 RAW_TEXTS 规则）
 #   agent 逐条填 items[].dst，单轮 800–1000 条
@@ -88,5 +130,6 @@ python pkmn.py rawtext check            # 待翻 / 新增未入工作单 → rep
 - [ ] 所有 `items` 非空（或注明故意留空的非可见条目）。
 - [ ] 键未改，控制码与占位符数量 / 顺序一致。
 - [ ] 译文是界面口吻，不是翻译腔；专名已中文。
+- [ ] `rawtext discover` 的候选已过一遍：该收的已补进规则/工作单或 `--include-candidates`，该忽略的已写 `ignore`。
 - [ ] `rawtext apply` 成功且 `rawtext check` 无待翻、无新增漏项。
 - [ ] 未回填插件源码、未重编译 `PluginScripts.rxdata`；索引图片 `_INTL` 保持原文。

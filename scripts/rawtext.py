@@ -10,7 +10,12 @@
      出现的文件与行号）。已有译文会保留。
   2. 走正常翻译流程：`batch split / status` → agent 逐条翻译 items 右侧 →
      `batch merge`（也可直接改 RAW_TEXTS.json 的 items 右值）。
-  3. `python pkmn.py rawtext apply`
+  3. `python pkmn.py rawtext discover`
+     找出「像玩家文案但没命中显示上下文」的候选串 + 上下文排行，并给规则模板；
+     不同游戏的显示函数 / 容器变量不同，用 `<游戏>/.pkmn_localize/rawtext/rules.json`
+     （extra_calls / extra_vars / extra_assign / ignore / include_candidates）扩展，
+     或直接 `rawtext extract --include-candidates` 把所有候选纳入工作单。
+  4. `python pkmn.py rawtext apply`
      读取已填译文，生成 `RawTextTranslator` 风格的 Ruby 映射脚本并安装到
      游戏脚本里（Data/Scripts/022_custom/997_RawTextTranslator.rb，或在
      Scripts.rxdata 里 upsert `RawTextTranslator` 条目；旧文件先备份到
@@ -21,7 +26,18 @@
   · `_INTL(...)` / `_ISPRINTF(...)` 内的文本（已有语言包流程）；
   · 资源路径 / 文件名 / 纯控制码 / 已含中文 / 带 `#{...}` 插值的串；
   · 资源索引（`@sprites["xxx"]` 的键、位图资源名等）。
+
+识别方式（不固定具体函数名）：
+  · 已知 Essentials 显示函数 + 语义名字（函数名含 text/message/label/command/
+    menu/title/hud 等 UI 词）；窗口 `Window_*Text/Command/Message` 构造；
+  · 变量传播：传给显示调用 / `.text =` 的变量（如 textpos、commands），它的
+    `var = [...]`、`var << [...]`、`var.push([...])`、`var.unshift(...)` 都算；
+  · 数组元素 / 赋值目标含上述变量或 UI 语义名（如 `textpos.push(["Easy Mode", ...])`）；
+  · 规则文件补充任意调用名 / 变量名 / 赋值目标（支持 * 通配）。
 """
+import bisect
+import fnmatch
+import json
 import os
 import re
 
@@ -49,18 +65,107 @@ _NOTE = (
     "改完执行 python pkmn.py rawtext apply 生成映射脚本。"
 )
 
-# 这些函数（或对象的同名方法）的字符串参数视为「显示给玩家」的文案。
+# ================================================================
+# 规则文件：不同游戏的显示入口 / 变量名不同，不把任何调用名写死
+# ================================================================
+# <游戏>/.pkmn_localize/rawtext/rules.json 可写：
+#   {
+#     "extra_calls": ["myShowText", "RenderHUD*"],   # 当作显示调用（支持 * 通配）
+#     "extra_vars":  ["hudLines", "textpos*"],       # 当作存放显示文案的容器变量
+#     "extra_assign": ["caption", "hud_title"],      # 当作显示文案赋值目标
+#     "ignore":      ["some_internal_key"],          # 永不提取的原文（支持 * 通配）
+#     "include_candidates": false                    # 等价于 extract --include-candidates
+#   }
+_RULES_REL = ("rawtext", "rules.json")
+
+
+def rules_path(game):
+    d = os.path.join(CM.state_dir(game), "rawtext")
+    return os.path.join(d, "rules.json")
+
+
+def load_rules(game):
+    """读用户自定义规则（不存在就用空规则）。"""
+    p = rules_path(game)
+    raw = CM.json_read(p, {}) if os.path.isfile(p) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    def _lst(k):
+        v = raw.get(k)
+        if isinstance(v, str):
+            v = [v]
+        return [str(x).strip() for x in (v or []) if str(x or "").strip()]
+
+    return {
+        "extra_calls": _lst("extra_calls"),
+        "extra_vars": _lst("extra_vars"),
+        "extra_assign": _lst("extra_assign"),
+        "ignore": _lst("ignore"),
+        "include_candidates": bool(raw.get("include_candidates", False)),
+        "file": p,
+        "exists": os.path.isfile(p),
+    }
+
+
+def _matches(name, pats):
+    """通配符匹配（大小写不敏感）。"""
+    if not name or not pats:
+        return False
+    low = str(name).lower()
+    for pat in pats:
+        if fnmatch.fnmatchcase(low, str(pat).lower()):
+            return True
+    return False
+
+
+# 通用的 UI 语义词：任何方法名 / 变量名 / 赋值目标含有这些词，就当作显示文案入口。
+# 不是把某个游戏的具体函数名写死，而是按「这段代码在干嘛」判断。
+_UI_NOUNS = (
+    "text", "label", "message", "msg", "caption", "title", "subtitle",
+    "hint", "prompt", "notice", "toast", "tooltip", "dialog", "dialogue",
+    "banner", "hud", "speech", "command", "commands", "cmd", "cmds",
+    "menu", "option", "options", "choice", "choices", "button", "buttons",
+    "help", "helpwindow",
+)
+_UI_STOP_NAMES = {
+    "context", "contexts", "contextual", "contents", "content",
+    "texture", "textures", "pretext", "subtext_file",
+}
+# 这些开头的方法多半是「取 / 读 / 格式化」内部数据，不当作显示调用
+_CALL_BLOCK_FIRST = {
+    "get", "find", "load", "read", "write", "save", "store", "cache",
+    "register", "parse", "format", "translate", "convert", "encode",
+    "decode", "split", "join", "match", "scan", "sub", "gsub", "replace",
+    "delete", "remove", "clear", "include", "require", "respond_to",
+    "is_a", "kind_of", "instance_of", "to_s", "to_i", "to_sym", "to_str",
+    "lookup", "fetch", "query", "search", "select", "filter", "check",
+    "valid", "validate", "normalize", "hash", "eql", "equal", "send",
+    "public_send", "slice", "map", "grep", "index", "rindex", "count",
+    "size", "length", "empty", "nil", "present", "blank", "dup", "clone",
+    "log", "logger", "debug", "trace", "console", "print", "puts", "pp",
+    "warn", "warning", "err", "error", "raise", "fail", "abort",
+}
+_VAR_BLOCK_FIRST = {
+    "log", "logger", "debug", "trace", "console", "print", "puts", "pp",
+    "warn", "warning", "err", "error",
+}
+# 修改变量 / 容器时用的方法名（textpos.push([...]) / textpos.unshift(...)）
+_PUSH_METHODS = {
+    "push", "unshift", "concat", "insert", "append", "prepend", "add",
+}
+# 已知的显示调用（兜底；未知的按上面语义规则 / 规则文件识别）
 _VISIBLE_NAME_RE = re.compile(
     r"^(?:pb(?:Message\w*|ConfirmMessage\w*|Display\w*|ShowCommands\w*|"
     r"Choose\w*|Notice\w*|DrawTextPositions\w*)"
     r"|showMessage\w*|showText\w*|displayMessage\w*"
     r"|drawText\w*|draw_text\w*|setText\w*)$")
 _VISIBLE_WINDOW_RE = re.compile(
-    r"^(?:[A-Za-z_]\w*::)*Window_(?:Advanced)?CommandPokemon\w*"
-    r"(?:\.[a-z_]\w*[!?]?)?$")
-_ASSIGN_TEXT_RE = re.compile(
-    r"(?:^|[^\w.])(?:text|commands|cmds)\s*=\s*$|"
-    r"\.(?:text|commands)\s*=\s*$")
+    r"^(?:[A-Za-z_]\w*::)*Window_(?:Advanced)?(?:Command|Text|Message|Choice|"
+    r"Option|Menu|Prompt|Dialog|Input)\w*(?:\.[a-z_]\w*[!?]?)?$")
+_GENERIC_WINDOW_RE = re.compile(
+    r"^(?:[A-Za-z_]\w*::)*Window_\w*(?:Text|Message|Command|Choice|Menu|Prompt)"
+    r"\w*(?:\.[a-z_]\w*[!?]?)?$", re.I)
 
 _PATHLIKE_RE = re.compile(
     r"^\s*(?:Graphics|Audio|Data|PBS|Plugins|Fonts|Text_chinese)\s*/", re.I)
@@ -77,6 +182,85 @@ _LETTER_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 _SPRITE_INDEX_RE = re.compile(
     r"(?:@?sprites?|@?spriteset|@?window)\s*\[\s*$")
 _HASH_KEY_AFTER_RE = re.compile(r"\s*(?:=>|:(?!:))")
+_KEYWORDS = {
+    "if", "unless", "while", "until", "case", "when", "then", "else",
+    "elsif", "end", "do", "begin", "rescue", "ensure", "retry", "return",
+    "yield", "next", "break", "redo", "true", "false", "nil", "self",
+    "super", "and", "or", "not", "def", "class", "module", "in", "for",
+}
+
+
+def _name_tokens(name):
+    """`pbDrawTextPositions` / `text_pos` / `@textPos` → 小写词元列表。"""
+    s = re.sub(r"^[@$]+", "", str(name or ""))
+    s = re.sub(r"[^A-Za-z0-9]+", " ", s)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", s)
+    return [t.lower() for t in s.split() if t]
+
+
+def _token_has_ui_word(token):
+    if not token or token in _UI_STOP_NAMES:
+        return False
+    for w in _UI_NOUNS:
+        if token == w or token.startswith(w) or token.endswith(w):
+            return True
+    return False
+
+
+def _is_ui_name(name):
+    """名字里带 UI 语义词（text/message/label/command/menu…）→ 显示相关。"""
+    toks = _name_tokens(name)
+    if not toks:
+        return False
+    return any(_token_has_ui_word(t) for t in toks)
+
+
+def _park_callee(callee):
+    return str(callee or "").split(".")[-1].split("::")[-1]
+
+
+def _is_visible_callee(callee, ctx):
+    """返回 (是否显示调用, 判定方式说明)。"""
+    raw = str(callee or "").lstrip("@$")
+    last = _park_callee(raw)
+    if not last:
+        return False, ""
+    if _matches(last, ctx.get("extra_calls")) or \
+            _matches(raw, ctx.get("extra_calls")):
+        return True, "rule_call:%s" % last
+    if _VISIBLE_NAME_RE.match(last):
+        return True, "call:%s" % last
+    if _VISIBLE_WINDOW_RE.match(raw) or _GENERIC_WINDOW_RE.match(raw):
+        return True, "window:%s" % raw
+    toks = _name_tokens(last)
+    if not toks or toks[0] in _CALL_BLOCK_FIRST:
+        return False, ""
+    if any(_token_has_ui_word(t) for t in toks):
+        return True, "ui_call:%s" % last
+    return False, ""
+
+
+def _var_is_text(name, containers, ctx):
+    """变量 / 赋值目标是否属于显示文案容器。返回 (bool, 说明)。"""
+    n = str(name or "").lstrip("@$")
+    if not n:
+        return False, ""
+    if n in containers:
+        return True, "container:%s" % n
+    if _matches(n, ctx.get("extra_vars")):
+        return True, "rule_var:%s" % n
+    if _matches(n, ctx.get("extra_assign")):
+        return True, "rule_assign:%s" % n
+    # 全大写常量（MENU_WINDOWSKINS / SPEECH_* 之类）默认不当文案变量，除非用户规则点名
+    if re.fullmatch(r"[A-Z][A-Z0-9_]*", n):
+        return False, ""
+    toks = _name_tokens(n)
+    if toks and toks[0] in _VAR_BLOCK_FIRST:
+        return False, ""
+    if _is_ui_name(n):
+        return True, "ui_var:%s" % n
+    return False, ""
 
 
 # ================================================================
@@ -120,7 +304,6 @@ def _scan_source(text):
     i = 0
     while i < n:
         ch = text[i]
-        # 行注释
         if ch == "#":
             j = text.find("\n", i)
             if j < 0:
@@ -128,7 +311,6 @@ def _scan_source(text):
             _mask_range(mask, i, j)
             i = j
             continue
-        # =begin ... =end 块注释
         if ch == "=" and text.startswith("=begin", i) and \
                 (i == 0 or text[i - 1] == "\n"):
             j = text.find("\n=end", i)
@@ -138,7 +320,6 @@ def _scan_source(text):
             _mask_range(mask, i, j)
             i = j
             continue
-        # 正则字面量（粗略跳过，免得里面的引号被当字符串）
         if ch == "/" and _regex_can_start(text, i):
             j = i + 1
             in_class = False
@@ -441,6 +622,10 @@ def _looks_visible(s):
         return False
     if _PATHLIKE_RE.match(s) or _URL_RE.match(s):
         return False
+    if "\x1b" in s:                     # 控制台 ANSI 输出，不是游戏界面文案
+        return False
+    if re.match(r"^\.[A-Za-z0-9]{1,6}$", st):
+        return False
     if _EXT_RE.search(st) and " " not in st:
         return False
     if "/" in st and " " not in st:
@@ -454,7 +639,6 @@ def _looks_visible(s):
         return False
     if re.fullmatch(r"[\s0-9a-fA-FxXeE,.;:/()%+\-*#]*", eff):
         return False
-    # 纯代码片段（如 push_script 里的 "pbNoticePlayer(get_self)"）
     if re.search(r"=>|\bdef\b|\bend\b|\bclass\b|\brequire\b", eff):
         return False
     return True
@@ -471,23 +655,148 @@ def _callee_before(mask, pos):
     return mask[k + 1:j + 1]
 
 
-def _visible_context(mask, depth, rec):
-    """判断字面量是否真的作为显示调用的参数 / text 赋值出现。"""
+def _match_paren(mask, open_pos, end_limit=None):
+    """mask 里 open_pos 处 `(` 的配对 `)` 下标；找不到返回 -1。"""
+    n = len(mask) if end_limit is None else min(len(mask), end_limit)
+    d = 0
+    for i in range(open_pos, n):
+        c = mask[i]
+        if c == "(":
+            d += 1
+        elif c == ")":
+            d -= 1
+            if d == 0:
+                return i
+    return -1
+
+
+def _assign_target(prefix):
+    """字面量前缀若是赋值 / 追加目标，返回 (目标名, 运算符)；否则 ("", "")。"""
+    s = str(prefix or "").rstrip()
+    if not s or s.endswith(("==", "!=", ">=", "<=", "=>", "=~", "!~")):
+        return "", ""
+    op = ""
+    for cand in ("||=", "+=", "<<", "="):
+        if s.endswith(cand):
+            op = cand
+            break
+    if not op:
+        return "", ""
+    lhs = s[:-len(op)].rstrip()
+    if not lhs or lhs.endswith(("=", "!", ">", "<", "+", "-", "*", "/", "%",
+                                "|", "&", ",", "?", ":")):
+        return "", ""
+    m = re.search(r"([A-Za-z_]\w*)\s*$", lhs)
+    if not m or m.group(1) in _KEYWORDS:
+        return "", ""
+    return m.group(1), op
+
+
+def _scope_ranges(mask):
+    """按 `def` 行把源码切成近似方法作用域（数据流传播只在方法内做）。"""
+    defs = [m.start() for m in re.finditer(r"(?m)^[ \t]*def\s+", mask)]
+    if not defs:
+        return [(0, len(mask))]
+    ranges = []
+    if defs[0] > 0:
+        ranges.append((0, defs[0]))
+    for i, pos in enumerate(defs):
+        end = defs[i + 1] if i + 1 < len(defs) else len(mask)
+        ranges.append((pos, end))
+    return ranges
+
+
+def _collect_containers(mask, start, end, ctx):
+    """收集这个方法作用域里「传给显示调用 / 显示赋值的变量名」。"""
+    cont = set()
+    seg_end = min(len(mask), end)
+    for m in re.finditer(r"\(", mask[start:seg_end]):
+        pos = start + m.start()
+        callee = _callee_before(mask, pos)
+        ok, _why = _is_visible_callee(callee, ctx)
+        if not ok:
+            last = _park_callee(callee)
+            # 也收集 `.text = var` 右侧的变量
+            continue
+        close = _match_paren(mask, pos, seg_end)
+        if close < 0:
+            continue
+        args = mask[pos + 1:close]
+        # ★ 只看「直接参数」里的变量：嵌套调用（如 pbMessage(_INTL(..., var))）
+        #   里的 var 是把数据交给 _INTL 格式化，不是显示文案本身。
+        pdepth = 0
+        k = 0
+        na = len(args)
+        while k < na:
+            c = args[k]
+            if c == "(":
+                pdepth += 1
+                k += 1
+                continue
+            if c == ")":
+                pdepth = max(0, pdepth - 1)
+                k += 1
+                continue
+            if pdepth == 0 and (c.isalpha() or c in "_@$"):
+                m2 = re.match(r"[@$]?[A-Za-z_][A-Za-z0-9_]*", args[k:])
+                if m2:
+                    name = m2.group(0)
+                    endk = k + len(name)
+                    nxt = args[endk:endk + 1]
+                    prev = args[k - 1:k] if k > 0 else ""
+                    if not (prev.isalnum() or prev in "_.$@") and \
+                            nxt not in ("(", "!", "?", ".") and \
+                            not re.match(r"^[A-Z]", name.lstrip("@$")):
+                        raw = name.lstrip("@$")
+                        if raw and raw not in _KEYWORDS:
+                            cont.add(name)
+                            cont.add(raw)
+                    k = endk
+                    continue
+            k += 1
+    # `.text = msg` / `.label = txt` 这类：右侧单变量也是文案来源
+    for m in re.finditer(
+            r"\.([A-Za-z_]\w*)[ \t]*=[ \t]*(?![=])"
+            r"([@$]?[a-z_][A-Za-z0-9_]*)(?![\w!?(.])", mask[start:seg_end]):
+        prop = m.group(1)
+        if _is_ui_name(prop):
+            var = m.group(2)
+            cont.add(var)
+            cont.add(var.lstrip("@$"))
+    return cont
+
+
+def _add_hit(out, key, rel, line, reason=""):
+    rec = out.setdefault(key, {"files": [], "lines": [], "count": 0,
+                               "reasons": []})
+    rec["count"] += 1
+    if len(rec["files"]) < 8 and rel not in rec["files"]:
+        rec["files"].append(rel)
+    if len(rec["lines"]) < 8:
+        rec["lines"].append(int(line))
+    r = str(reason or "")
+    rs = rec.setdefault("reasons", [])
+    if r and len(rs) < 8 and r not in rs:
+        rs.append(r)
+
+
+def _context_of(mask, depth, rec, containers, ctx):
+    """判定字面量上下文 → ("match"|"excluded"|"unmatched", 说明, 上下文信息)。"""
     start, end = rec["start"], rec["end"]
     s, e = _stmt_bounds(mask, depth, start, end)
     before = mask[s:start]
     after = mask[end:e]
     if _SPRITE_INDEX_RE.search(before.rstrip()):
-        return False
+        return "excluded", "", {}
     if _HASH_KEY_AFTER_RE.match(after):
-        return False
+        return "excluded", "", {}
     if after.lstrip().startswith("."):
-        return False
+        return "excluded", "", {}
     # 拼接 / 格式化后的字符串与字面量不再相等，映射表命中不了
     if re.match(r"\s*[+%]", after):
-        return False
+        return "excluded", "", {}
     if re.search(r"[+]\s*$", before) and not re.search(r"\(\s*$", before):
-        return False
+        return "excluded", "", {}
 
     stack = []
     for i in range(s, start):
@@ -497,28 +806,107 @@ def _visible_context(mask, depth, rec):
         elif c in ")]}":
             if stack:
                 stack.pop()
+
     if stack:
         for op, pos in reversed(stack):
             if op == "{":
-                return False
+                return "excluded", "", {}
             if op == "(":
                 callee = _callee_before(mask, pos)
-                last = callee.split(".")[-1].split("::")[-1]
-                if _VISIBLE_NAME_RE.match(last):
-                    return True
-                if _VISIBLE_WINDOW_RE.match(callee.lstrip("@$")):
-                    return True
-                return False
-            # op == "["：数组元素，继续看外层是不是可见调用 / text 赋值
+                last = _park_callee(callee)
+                ok, why = _is_visible_callee(callee, ctx)
+                if ok:
+                    return "match", why, {"kind": "call", "name": last}
+                # textpos.push([...]) / arr.unshift([...]) 等容器追加
+                if last.lower() in _PUSH_METHODS and "." in callee:
+                    base = callee.rsplit(".", 1)[0]
+                    bvar = base.rsplit("::", 1)[-1].split(".")[-1] \
+                        .split("[")[0].strip().lstrip("@$")
+                    hit, why2 = _var_is_text(bvar, containers, ctx)
+                    if hit:
+                        return "match", "push:%s(%s)" % (bvar, why2), \
+                            {"kind": "push", "name": bvar}
+                    return "unmatched", "", {"kind": "push", "name": bvar}
+                return "unmatched", "", {"kind": "call", "name": last}
+            # op == "["：数组元素，继续看外层是不是可见调用 / 容器赋值
             continue
-        prefix = mask[s:stack[0][1]]
-        return bool(_ASSIGN_TEXT_RE.search(prefix))
+        first_pos = stack[0][1]
+        prefix = mask[s:first_pos]
+        tgt, op = _assign_target(prefix)
+        if not tgt:
+            return "unmatched", "", {"kind": "array", "name": ""}
+        hit, why = _var_is_text(tgt, containers, ctx)
+        if hit:
+            return "match", "array:%s(%s%s)" % (tgt, why,
+                                                "" if op == "=" else " " + op), \
+                {"kind": "array", "name": tgt}
+        return "unmatched", "", {"kind": "assign", "name": tgt}
 
     # 没有未闭合括号：右值赋值 / 无括号调用
-    if _ASSIGN_TEXT_RE.search(before):
-        return True
-    m = re.search(r"([A-Za-z_][\w!?]*)\s*$", before)
-    return bool(m and _VISIBLE_NAME_RE.match(m.group(1)))
+    tgt, op = _assign_target(before)
+    if tgt:
+        hit, why = _var_is_text(tgt, containers, ctx)
+        if hit:
+            return "match", "assign:%s(%s)" % (tgt, why), \
+                {"kind": "assign", "name": tgt}
+        return "unmatched", "", {"kind": "assign", "name": tgt}
+    m = re.search(
+        r"([@$]?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*[!?]?)*)\s*$", before)
+    if m:
+        callee = m.group(1)
+        last = _park_callee(callee)
+        # 无括号写法：textpos.push "..." / arr.unshift "..."
+        if last.lower() in _PUSH_METHODS and "." in callee:
+            base = callee.rsplit(".", 1)[0].rsplit("::", 1)[-1]
+            bvar = base.split(".")[-1].split("[")[0].strip().lstrip("@$")
+            hit, why2 = _var_is_text(bvar, containers, ctx)
+            if hit:
+                return "match", "push:%s(%s)" % (bvar, why2), \
+                    {"kind": "push", "name": bvar}
+            return "unmatched", "", {"kind": "push", "name": bvar}
+        ok, why = _is_visible_callee(callee, ctx)
+        if ok:
+            return "match", why, {"kind": "call", "name": last}
+        return "unmatched", "", {"kind": "call", "name": last}
+    return "unmatched", "", {"kind": "other", "name": ""}
+
+
+def _add_candidate(sink, key, rel, line, info, text, s, e):
+    if sink is None:
+        return
+    rec = sink.setdefault(key, {"key": key, "count": 0, "files": [],
+                                "lines": [], "contexts": [], "snippets": []})
+    rec["count"] += 1
+    if len(rec["files"]) < 5 and rel not in rec["files"]:
+        rec["files"].append(rel)
+    if len(rec["lines"]) < 5:
+        rec["lines"].append(int(line))
+    label = "%s:%s" % (info.get("kind") or "other",
+                       info.get("name") or "")
+    if len(rec["contexts"]) < 6 and label not in rec["contexts"]:
+        rec["contexts"].append(label)
+    if len(rec["snippets"]) < 3:
+        snip = " ".join(str(text[s:e]).split())
+        if len(snip) > 200:
+            snip = snip[:197] + "..."
+        if snip not in rec["snippets"]:
+            rec["snippets"].append(snip)
+
+
+def _ctx_from_rules(rules):
+    r = rules or {}
+    return {
+        "extra_calls": list(r.get("extra_calls") or []),
+        "extra_vars": list(r.get("extra_vars") or []),
+        "extra_assign": list(r.get("extra_assign") or []),
+        "ignore": list(r.get("ignore") or []),
+        "include_candidates": bool(r.get("include_candidates", False)),
+    }
+
+
+def _make_ctx(rules=None):
+    """兼容旧调用：把规则 dict 转成上下文参数。"""
+    return _ctx_from_rules(rules)
 
 
 # ================================================================
@@ -532,24 +920,28 @@ def _skip_generated(rel, text):
     return False
 
 
-def _add_hit(out, key, rel, line):
-    rec = out.setdefault(key, {"files": [], "lines": [], "count": 0})
-    rec["count"] += 1
-    if len(rec["files"]) < 8 and rel not in rec["files"]:
-        rec["files"].append(rel)
-    if len(rec["lines"]) < 8:
-        rec["lines"].append(int(line))
+def scan_text(text, rel, out, rules=None, candidates=None,
+              include_candidates=False):
+    """扫描一份 Ruby 源码，把命中的硬编码可见文本登记进 out。
 
-
-def scan_text(text, rel, out):
-    """扫描一份 Ruby 源码，把命中的硬编码可见文本登记进 out。"""
+    通用识别（不固定具体函数名）：
+      1. 已知 Essentials 显示函数 + 语义名字（名字含 text/message/label/command…）；
+      2. 变量传播：传给显示调用 / `.text =` 的变量（如 textpos、commands），
+         它的 `变量 = [...]`、`变量 << [...]`、`变量.push([...])` 都算显示文案；
+      3. 自定义规则 rules.json 的 extra_calls / extra_vars / extra_assign；
+      4. discover 模式额外记录未命中的「像玩家文案」的候选串。
+    """
     if not text or _skip_generated(rel, text):
         return 0
     mask, strings = _scan_source(text)
     if not strings:
         return 0
+    ctx = _ctx_from_rules(rules)
     spans = _intl_spans(text)
     depth = _depth_prefix(mask)
+    scopes = _scope_ranges(mask)
+    scope_starts = [a for a, _b in scopes]
+    envs = [_collect_containers(mask, a, b, ctx) for a, b in scopes]
     hits = 0
     for rec in strings:
         if rec["interp"]:
@@ -561,11 +953,27 @@ def scan_text(text, rel, out):
             else _unescape_single(body)
         if not _looks_visible(key):
             continue
-        if not _visible_context(mask, depth, rec):
+        if _matches(key, ctx["ignore"]):
+            continue
+        idx = bisect.bisect_right(scope_starts, rec["start"]) - 1
+        containers = envs[idx] if 0 <= idx < len(envs) else set()
+        state, why, info = _context_of(mask, depth, rec, containers, ctx)
+        if state == "excluded":
             continue
         line = text.count("\n", 0, rec["start"]) + 1
-        _add_hit(out, key, rel, line)
-        hits += 1
+        if state == "match":
+            _add_hit(out, key, rel, line, why)
+            hits += 1
+        else:
+            s, e = _stmt_bounds(mask, depth, rec["start"], rec["end"])
+            _add_candidate(candidates, key, rel, line,
+                           info or {"kind": "other", "name": ""}, text, s, e)
+            if include_candidates:
+                _add_hit(out, key, rel, line,
+                         "candidate:%s:%s" % (
+                             (info or {}).get("kind") or "other",
+                             (info or {}).get("name") or ""))
+                hits += 1
     return hits
 
 
@@ -589,20 +997,51 @@ def _plugin_entries(game):
         yield rel, text
 
 
-def scan_game(game):
+def _top_contexts(candidates):
+    """候选串按上下文分组（给 discover 报告 / 规则建议）。"""
+    groups = {}
+    for rec in (candidates or {}).values():
+        for ctx_label in rec.get("contexts") or []:
+            g = groups.setdefault(ctx_label, {"label": ctx_label, "strings": 0,
+                                               "samples": []})
+            g["strings"] += 1
+            if len(g["samples"]) < 3:
+                g["samples"].append(rec["key"])
+    rows = sorted(groups.values(), key=lambda r: (-r["strings"], r["label"]))
+    return rows
+
+
+def scan_game(game, rules=None, candidate_sink=None,
+              include_candidates=False):
     """扫描全部脚本 + 插件 → (out, stats)。"""
+    if rules is None:
+        rules = load_rules(game)
+    ctx = _ctx_from_rules(rules)
+    if candidate_sink is None:
+        candidate_sink = {}
     out = {}
-    stats = {"scripts": 0, "plugins": 0, "hits": 0}
+    stats = {"scripts": 0, "plugins": 0, "hits": 0, "candidates": 0,
+             "rules_file": rules.get("file") or rules_path(game),
+             "include_candidates": bool(include_candidates or
+                                        ctx.get("include_candidates"))}
     for rel, text in _script_entries(game):
         if _skip_generated(rel, text):
             continue
         stats["scripts"] += 1
-        stats["hits"] += scan_text(text, rel, out)
+        stats["hits"] += scan_text(text, rel, out, rules=rules,
+                                   candidates=candidate_sink,
+                                   include_candidates=include_candidates or
+                                   ctx.get("include_candidates"))
     for rel, text in _plugin_entries(game):
         if _skip_generated(rel, text):
             continue
         stats["plugins"] += 1
-        stats["hits"] += scan_text(text, rel, out)
+        stats["hits"] += scan_text(text, rel, out, rules=rules,
+                                   candidates=candidate_sink,
+                                   include_candidates=include_candidates or
+                                   ctx.get("include_candidates"))
+    stats["candidates"] = len(candidate_sink)
+    stats["top_contexts"] = _top_contexts(candidate_sink)[:12]
     return out, stats
 
 
@@ -614,8 +1053,11 @@ def work_path(game):
 # ================================================================
 # extract
 # ================================================================
-def extract(game):
-    out, stats = scan_game(game)
+def extract(game, include_candidates=False):
+    rules = load_rules(game)
+    sink = {}
+    out, stats = scan_game(game, rules=rules, candidate_sink=sink,
+                           include_candidates=include_candidates)
     wp = work_path(game)
     old = CM.json_read(wp, {}) if os.path.isfile(wp) else {}
     old_items = old.get("items") if isinstance(old, dict) else {}
@@ -631,7 +1073,8 @@ def extract(game):
             kept += 1
         items[k] = prev if prev != k else ""
         meta[k] = {"files": rec["files"], "lines": rec["lines"],
-                   "count": rec["count"]}
+                   "count": rec["count"],
+                   "reasons": rec.get("reasons") or []}
     prompt = {}
     try:
         prompt = MC.build_prompt(SECTION, list(items))
@@ -658,10 +1101,13 @@ def extract(game):
     st = {"ok": True, "work_json": wp, "total": len(items), "todo": todo,
           "kept": kept, "files": stats["scripts"] + stats["plugins"],
           "scripts": stats["scripts"], "plugins": stats["plugins"],
-          "hits": stats["hits"],
+          "hits": stats["hits"], "candidates": stats["candidates"],
+          "include_candidates": stats["include_candidates"],
+          "rules_file": stats["rules_file"],
+          "rules_exists": bool(rules.get("exists")),
+          "top_contexts": stats["top_contexts"],
           "samples": [{"key": k, "meta": meta[k]}
                       for k in sorted(items)[:20]]}
-    # 报告（持久状态，不是临时文件）
     try:
         rdir = os.path.join(CM.state_dir(game), "rawtext")
         os.makedirs(rdir, exist_ok=True)
@@ -670,6 +1116,104 @@ def extract(game):
         pass
     return st
 
+
+# ================================================================
+# discover：找出所有「像玩家文案」的候选串 + 上下文，不预设函数名
+# ================================================================
+def _md_escape(s):
+    return str(s).replace("`", "'").replace("\n", "\\n").replace("|", "\\|")
+
+
+def discover(game, sample=200):
+    rules = load_rules(game)
+    sink = {}
+    out, stats = scan_game(game, rules=rules, candidate_sink=sink,
+                           include_candidates=False)
+    candidates = sorted(sink.values(), key=lambda r: (-r["count"], r["key"]))
+    rows = _top_contexts(sink)
+    report_dir = CM.reports_dir(game)
+    rp = os.path.join(report_dir, "rawtext_discover.md")
+    jp = os.path.join(CM.state_dir(game), "rawtext", "discover.json")
+    lines = ["# 硬编码文本发现报告（rawtext discover）", "",
+             "- 已识别（会/已进工作单）：**%d** 条" % len(out),
+             "- 未命中上下文、但像玩家文案的候选：**%d** 条" % len(sink),
+             "- 自定义规则：`%s`（%s）" % (
+                 stats.get("rules_file"),
+                 "存在" if rules.get("exists") else "不存在，可按需新建"),
+             "",
+             "> 候选只表示「看起来像文案但没命中显示上下文」，**不是自动翻译清单**。",
+             "> 把实际是显示入口的方法 / 变量 / 赋值目标加进规则文件后重跑",
+             "> `rawtext extract`；或确认全部是可见文案时直接 ",
+             "> `rawtext extract --include-candidates`。", ""]
+    if rows:
+        lines += ["## 候选上下文排行（加规则优先看这些）", "",
+                  "| 上下文 | 候选串数 | 样例原文 |", "| --- | --- | --- |"]
+        for r in rows[:40]:
+            lines.append("| `%s` | %d | %s |" % (
+                _md_escape(r["label"]), r["strings"],
+                " / ".join("`%s`" % _md_escape(x) for x in r["samples"])))
+        lines.append("")
+    # 规则建议：按前缀归类
+    call_names = []
+    var_names = []
+    assign_names = []
+    for r in rows:
+        kind, _, name = r["label"].partition(":")
+        if kind == "call" and name:
+            call_names.append(name)
+        elif kind in ("push", "array") and name:
+            var_names.append(name)
+        elif kind == "assign" and name:
+            assign_names.append(name)
+    lines += ["## 规则文件模板", "",
+              "写入 `%s`（`*` 支持通配）：" % stats.get("rules_file"), "",
+              "```json", "{",
+              '  "extra_calls": %s,' % json.dumps(call_names[:20],
+                                                  ensure_ascii=False),
+              '  "extra_vars": %s,' % json.dumps(
+                  sorted(set(var_names))[:20], ensure_ascii=False),
+              '  "extra_assign": %s,' % json.dumps(
+                  sorted(set(assign_names))[:20], ensure_ascii=False),
+              '  "ignore": [],',
+              '  "include_candidates": false',
+              "}", "```", ""]
+    if candidates:
+        lines += ["## 候选明细（最多 %d 条）" % sample, "",
+                  "| 原文 | 次数 | 上下文 | 位置 / 语句 |", "| --- | --- | --- | --- |"]
+        for rec in candidates[:sample]:
+            loc = ""
+            if rec.get("files"):
+                loc = "%s:%s" % (rec["files"][0],
+                                 (rec.get("lines") or ["?"])[0])
+            if rec.get("snippets"):
+                loc += " · `%s`" % _md_escape(rec["snippets"][0])
+            lines.append("| `%s` | %d | %s | %s |" % (
+                _md_escape(rec["key"]), rec["count"],
+                "、".join("`%s`" % _md_escape(c) for c in rec.get("contexts") or []),
+                loc))
+        lines.append("")
+    try:
+        with open(rp, "w", encoding="utf-8", newline="") as f:
+            f.write("\n".join(lines) + "\n")
+    except Exception:
+        rp = ""
+    try:
+        os.makedirs(os.path.dirname(jp), exist_ok=True)
+        CM.json_write(jp, {
+            "matched": sorted(out),
+            "candidate_count": len(candidates),
+            "contexts": rows,
+            "candidates": candidates[:2000],
+            "rules_file": stats.get("rules_file"),
+        })
+    except Exception:
+        jp = ""
+    return {"ok": True, "matched": len(out), "candidates": len(candidates),
+            "report": rp, "json": jp, "rules_file": stats.get("rules_file"),
+            "top_contexts": rows[:12],
+            "samples": [{"key": r["key"], "count": r["count"],
+                         "contexts": r["contexts"]}
+                        for r in candidates[:20]]}
 
 # ================================================================
 # apply：生成并安装 RawTextTranslator 映射脚本

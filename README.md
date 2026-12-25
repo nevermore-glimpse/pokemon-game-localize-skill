@@ -4,9 +4,11 @@
 给 agent 用的入口是 `SKILL.md`；给人看的入口是下面三条命令。
 
 v3.0 起：插件 `_INTL` 不再回填插件源码，缺失文案补进 `SCRIPT_TEXTS.txt` 后走语言包；
-脚本 / 插件里硬编码的用户可见文本走 `rawtext` 生成只在显示时生效的中文映射脚本
-（`RawTextTranslator`，不改内部索引）；资源 / 图片索引类 `_INTL` 保持原文；
-所有临时与备份文件统一放到临时目录（`temp*/backups/`、`temp*/staging/`）。
+脚本 / 插件里硬编码的用户可见文本走 `rawtext` 发现并生成只在显示时生效的中文映射脚本
+（`RawTextTranslator`，不改内部索引）；识别不写死函数名——语义名 / 变量传播（含
+`textpos.push(["..."])`）/ 规则文件 `rules.json` / `rawtext discover` 候选报告；
+资源 / 图片索引类 `_INTL` 保持原文；所有临时与备份文件统一放到临时目录
+（`temp*/backups/`、`temp*/staging/`）。
 
 ## 硬性约束
 
@@ -24,7 +26,8 @@ python pkmn.py doctor                  # 环境 + 游戏自检（检测到 .rgss
 python pkmn.py resources               # 手动解包加密资源
 python pkmn.py status                  # 汉化进度
 python pkmn.py plugin extract          # 插件 _INTL → 补 SCRIPT_TEXTS 缓存（不回填 .rb）
-python pkmn.py rawtext extract         # 硬编码可见文本 → RAW_TEXTS 工作单
+python pkmn.py rawtext discover        # 发现硬编码可见文本候选 + 上下文排行 + rules.json 模板
+python pkmn.py rawtext extract         # 硬编码可见文本 → RAW_TEXTS 工作单（规则/语义/变量传播）
 python pkmn.py rawtext apply           # 生成/安装 RawTextTranslator 显示期映射脚本
 python pkmn.py rawtext check           # 硬编码文本待翻 / 新增漏项校检
 python pkmn.py --help                  # 全部子命令

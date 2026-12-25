@@ -470,15 +470,44 @@ def cmd_plugin_check(args):
 # ================================================================
 def cmd_rawtext_extract(args):
     game, _st = _common(args)
-    st = RT.extract(game)
+    st = RT.extract(game, include_candidates=getattr(
+        args, "include_candidates", False))
     if not st.get("ok"):
         CM.die(st.get("error") or "硬编码文本提取失败")
     print("扫描：脚本 %d 个 / 插件 %d 个 → 硬编码可见文本 %d 条"
           "（工作单已有译文 %d 条）" % (
               st.get("scripts", 0), st.get("plugins", 0),
               st.get("total", 0), st.get("kept", 0)))
+    if st.get("candidates"):
+        if st.get("include_candidates"):
+            print("已按 --include-candidates 纳入候选串 %d 条（含未命中显示上下文的）"
+                  % st["candidates"])
+        else:
+            print("另有未命中显示上下文的候选 %d 条；可用 rawtext discover 查看上下文，"
+                  "或在规则文件 %s 里补 extra_calls/extra_vars/extra_assign，"
+                  "或加 --include-candidates 全部纳入" % (
+                      st["candidates"], st.get("rules_file")))
     print("工作单：%s（待翻 %d 条）" % (st["work_json"], st.get("todo", 0)))
     print("提示：用 batch split / merge 翻完后运行 python pkmn.py rawtext apply")
+    return 0
+
+
+def cmd_rawtext_discover(args):
+    game, _st = _common(args)
+    st = RT.discover(game)
+    print("已识别硬编码可见文本 %d 条；候选（像文案但未命中显示上下文）%d 条" % (
+        st.get("matched", 0), st.get("candidates", 0)))
+    rows = st.get("top_contexts") or []
+    if rows:
+        print("候选上下文排行（优先把真正的显示入口 / 变量加进 rules.json）：")
+        for r in rows[:12]:
+            samples = " / ".join(r.get("samples") or [])
+            print("  %-34s %4d 条  %s" % (
+                r["label"], r["strings"], samples[:80]))
+    print("报告：%s" % st.get("report"))
+    print("候选 JSON：%s" % st.get("json"))
+    print("规则文件：%s（extra_calls / extra_vars / extra_assign / ignore，支持 * 通配）"
+          % st.get("rules_file"))
     return 0
 
 
@@ -724,8 +753,12 @@ def build_parser():
 
     rt = sub.add_parser("rawtext", help="硬编码可见文本 → 显示期中文映射脚本")
     rs2 = rt.add_subparsers(dest="rawtext_cmd", required=True)
-    rs2.add_parser("extract",
-                   help="扫描脚本/插件硬编码可见文本，生成 RAW_TEXTS 工作单")
+    rte = rs2.add_parser(
+        "extract", help="扫描脚本/插件硬编码可见文本，生成 RAW_TEXTS 工作单")
+    rte.add_argument("--include-candidates", action="store_true",
+                     help="把未命中显示上下文、但像玩家文案的候选串也纳入工作单")
+    rs2.add_parser("discover",
+                   help="列出未命中上下文的候选硬编码文本与规则建议")
     rs2.add_parser("apply",
                    help="按工作单译文生成并安装 RawTextTranslator 映射脚本")
     rs2.add_parser("check", help="校检硬编码文案翻译进度并生成报告")
@@ -774,7 +807,9 @@ def main(argv=None):
                 "apply": cmd_plugin_apply, "compile": cmd_plugin_compile,
                 "check": cmd_plugin_check}[args.plugin_cmd](args)
     if args.cmd == "rawtext":
-        return {"extract": cmd_rawtext_extract, "apply": cmd_rawtext_apply,
+        return {"extract": cmd_rawtext_extract,
+                "discover": cmd_rawtext_discover,
+                "apply": cmd_rawtext_apply,
                 "check": cmd_rawtext_check}[args.rawtext_cmd](args)
     p.print_help()
     return 1

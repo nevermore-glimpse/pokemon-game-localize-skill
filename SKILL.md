@@ -41,7 +41,8 @@ version: 3.0.0
 8. **插件不回填、索引图片不翻、硬编码走显示期映射。** 插件 `_INTL` 不再回填 `.rb`、不重编译
    `PluginScripts.rxdata`，缺失文案补进 `SCRIPT_TEXTS.txt` 后走语言包；资源 / 图片索引类
    `_INTL`（如 `load_bitmap(@directory, _INTL("memo"))`）保持原文；脚本 / 插件硬编码可见文本用
-   `rawtext` 生成 `RawTextTranslator` 映射脚本，只在显示时替换，不改内部索引。
+   `rawtext` 发现并生成 `RawTextTranslator` 映射脚本，只在显示时替换，不改内部索引；
+   识别按语义 / 变量传播 / 规则文件，不写死函数名（先用 `rawtext discover` 看候选与上下文）。
 
 ## 翻译执行方式（强制，不得变通）
 
@@ -405,14 +406,30 @@ python pkmn.py plugin check               # 缺失 / 未翻 / 控制码校检 �
 - `plugin compile` 只打印说明（不再编译 `PluginScripts.rxdata`）；请看 `python pkmn.py compile`。
 - 翻译规则见 `assets/prompts/plugin.md`。
 
-### 6.2 脚本 / 插件硬编码可见文本：`rawtext` 显示期映射脚本
+### 6.2 脚本 / 插件硬编码可见文本：发现 → 显示期映射脚本
 
 没被 `_INTL` 包起来、却会显示给玩家的硬编码文本（`pbMessage("…")`、
 `pbConfirmMessageSerious("…")`、`.text = "…"`、`commands = ["…"]`、
-`Window_CommandPokemon.new(["…"])` 等）用 `rawtext` 流程：
+`Window_CommandPokemon.new(["…"])`，以及各游戏自定义的
+`textpos.push(["Easy Mode", x, y, :center, ...])` 等）用 `rawtext` 流程。
+**识别不写死函数名**，按语义 + 数据流 + 可配置规则找：
+
+- **语义识别**：方法名 / 变量名 / 赋值目标含 `text`、`message`、`label`、`caption`、
+  `title`、`hint`、`prompt`、`notice`、`hud`、`banner`、`command`、`menu`、
+  `option`、`choice`、`button` 等 UI 词（如 `showHudBanner("…")`、`label = "…"`）；
+- **变量传播**：传给显示调用或 `.text =` 的变量（如 `textpos`、`commands`），
+  它的 `var = [...]`、`var << [...]`、`var.push([...])`、`var.concat(...)` 都算文案；
+- **数组元素**：`textpos.push(["Easy Mode", x, y, :center, ...])` 这类文本位置元组；
+- **规则文件** `<游戏>/.pkmn_localize/rawtext/rules.json`：
+  `extra_calls`（额外显示调用）、`extra_vars`（额外文案容器变量）、
+  `extra_assign`（额外赋值目标）、`ignore`（永不提取）、`include_candidates`；
+  值支持 `*` 通配，改完重跑 `rawtext extract`（已有译文保留）。
 
 ```bash
-python pkmn.py rawtext extract            # 扫描 → Text_chinese_cache/RAW_TEXTS.json
+python pkmn.py rawtext discover           # 先看：已识别 + 未命中上下文的候选项/上下文排行/规则模板
+#   按报告把该游戏真正的显示入口 / 变量写进 rules.json，或直接确认全部候选
+python pkmn.py rawtext extract            # → Text_chinese_cache/RAW_TEXTS.json
+python pkmn.py rawtext extract --include-candidates   # 把未命中上下文的候选也全部纳入
 python pkmn.py batch status
 python pkmn.py batch split --size 40      # RAW_TEXTS 批次
 #   agent 逐条填 items[].dst（键 = 原文，值 = 中文；800–1000 条一轮）
@@ -421,6 +438,9 @@ python pkmn.py rawtext apply              # 生成并安装 RawTextTranslator �
 python pkmn.py rawtext check              # 待翻 / 新增未入工作单 → qa_rawtext.md
 ```
 
+- `rawtext discover` 写 `reports/rawtext_discover.md` 与
+  `.pkmn_localize/rawtext/discover.json`：列出候选原文、位置、语句、按上下文
+  （`call:xxx` / `push:var` / `assign:var` 等）排序并给出规则 JSON 模板。
 - 译文规则见 `assets/prompts/rawtext.md`：控制码 / 占位符原样保留，界面短句，键不动。
 - `rawtext apply` 生成 `Data/Scripts/022_custom/997_RawTextTranslator.rb`（或
   `Scripts.rxdata` 的 `RawTextTranslator` 条目），只在 `pbDrawTextPositions`、窗口 `text=`、

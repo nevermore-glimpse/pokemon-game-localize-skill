@@ -125,6 +125,13 @@
 
 ### 硬编码可见文本（`Text_chinese_cache/RAW_TEXTS.json`）
 
+识别不写死函数名：语义名字（text/message/label/command/hud…）+ 变量传播
+（传给显示调用或 `.text =` 的变量 `var.push([...])` / `var << [...]` / `var = [...]`）+
+可配置规则 `<游戏>/.pkmn_localize/rawtext/rules.json`（`extra_calls` / `extra_vars` /
+`extra_assign` / `ignore` / `include_candidates`，支持 `*`）。`rawtext discover` 产出
+`reports/rawtext_discover.md` 与 `.pkmn_localize/rawtext/discover.json`（候选串、上下文排行、
+规则模板）；`rawtext extract --include-candidates` 可把候选全部纳入工作单。
+
 结构见 §3 的 `type: rawtext`。`rawtext apply` 读取已填译文生成
 `RawTextTranslator`（`Data/Scripts/022_custom/997_RawTextTranslator.rb` 或
 `Scripts.rxdata` 的 `RawTextTranslator` 条目）：只在 `pbDrawTextPositions`、
@@ -142,6 +149,7 @@
 | `qa_shift.md` | 文本错位嗅探 |
 | `qa_plugin.md` | 插件未进 SCRIPT_TEXTS / 未翻与控制码 |
 | `qa_rawtext.md` | 硬编码可见文本待翻 / 新增未入工作单 |
+| `rawtext_discover.md` | 硬编码候选串、上下文排行与规则模板（`rawtext discover`） |
 | `qa_full.md` | 总表 |
 
 `checker` 原生报告在 `翻译中间文件/*_translated_report.txt`，是逐行给人看的版本。
