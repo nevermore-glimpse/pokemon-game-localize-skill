@@ -6,7 +6,7 @@ description: 把 Pokémon Essentials 同人游戏汉化成简体中文的完整�
 description_zh: 宝可梦 Essentials 同人游戏汉化九步流水线，自带术语库、插件本体、字体、风格修复规程与提示词；译文必须由 agent 模型自己写（禁止机翻接口），每轮 800–1000 条；专名必译；需要本机 Python 3.9+。
 agent_created: true
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
-version: 3.0.0
+version: 3.1.0
 ---
 
 # 宝可梦同人游戏汉化
@@ -42,7 +42,10 @@ version: 3.0.0
    `PluginScripts.rxdata`，缺失文案补进 `SCRIPT_TEXTS.txt` 后走语言包；资源 / 图片索引类
    `_INTL`（如 `load_bitmap(@directory, _INTL("memo"))`）保持原文；脚本 / 插件硬编码可见文本用
    `rawtext` 发现并生成 `RawTextTranslator` 映射脚本，只在显示时替换，不改内部索引；
-   识别按语义 / 变量传播 / 规则文件，不写死函数名（先用 `rawtext discover` 看候选与上下文）。
+   识别按语义 / 变量传播 / 索引赋值数据表（`text[i] = [...]`）/ 规则文件（`extra_vars` 可把
+   `tv_data` 这类数据表变量纳入），不写死函数名（先用 `rawtext discover` 看候选与上下文）；
+   拼接句（`+` / `<<` / `#{}`）生成「合成句模板→译文」映射（模板里的 `*` 是动态占位，
+   译文必须保留相同数量的 `*`），整串 / 模板都不命中时用「片段兜底」逐个替换。
 
 ## 翻译执行方式（强制，不得变通）
 
@@ -419,7 +422,15 @@ python pkmn.py plugin check               # 缺失 / 未翻 / 控制码校检 �
   `option`、`choice`、`button` 等 UI 词（如 `showHudBanner("…")`、`label = "…"`）；
 - **变量传播**：传给显示调用或 `.text =` 的变量（如 `textpos`、`commands`），
   它的 `var = [...]`、`var << [...]`、`var.push([...])`、`var.concat(...)` 都算文案；
+- **索引赋值数据表**：`text = {}` 后的 `text[i] = ["第一行", "第二行"]`，以及
+  `tv_data[i] = [["文本行1", "文本行2"], bitmap, true]` 这类按表存放的整屏台词；
+  变量名不一定是 UI 词时，用 `rules.json` 的 `extra_vars` 点名（如 `["tv_data"]`）；
 - **数组元素**：`textpos.push(["Easy Mode", x, y, :center, ...])` 这类文本位置元组；
+- **拼接句**：文本上下文里的 `+` / `<<` / `#{}` 插值链会合成「模板/合成句」：
+  字面量保留、变量与插值（含 `_INTL("{1}")` 这类占位）替换成 `*`，写进工作单
+  （如 `That Trainer’s name is *.`、`* hides and waits...`）；同时链里的字面量
+  片段也各自入工作单。模板译文必须保留**相同数量、相同顺序**的 `*`；
+  纯静态字面量拼接则直接合成完整句（无 `*`）；
 - **规则文件** `<游戏>/.pkmn_localize/rawtext/rules.json`：
   `extra_calls`（额外显示调用）、`extra_vars`（额外文案容器变量）、
   `extra_assign`（额外赋值目标）、`ignore`（永不提取）、`include_candidates`；
@@ -444,8 +455,11 @@ python pkmn.py rawtext check              # 待翻 / 新增未入工作单 → q
 - 译文规则见 `assets/prompts/rawtext.md`：控制码 / 占位符原样保留，界面短句，键不动。
 - `rawtext apply` 生成 `Data/Scripts/022_custom/997_RawTextTranslator.rb`（或
   `Scripts.rxdata` 的 `RawTextTranslator` 条目），只在 `pbDrawTextPositions`、窗口 `text=`、
-  命令列表、`drawTextEx`、伙伴名等**显示路径**上按 `TABLE[原文]` 替换成中文；
+  命令列表、`drawTextEx`、伙伴名等**显示路径**上替换成中文；
   **不改变任何内部索引 / 变量 / 存档**，只有当前语言是中文时启用。
+  替换优先级：`TABLE`（整串精确）→ `TEMPLATES`（合成句正则，`*` 对应捕获组，
+  开头 `*` 的捕获限短标签）→ `FRAGMENTS`（片段兜底，按片段长度降序做带词边界的
+  替换；长句由多个片段拼成时靠它部分/整体汉化）。
 - 旧脚本 / rxdata 写入前备份到 `<temp>/backups/`；支持外部覆盖
   `Text_chinese_game/RawTextTranslator_Extra.txt`（`原文=译文` 每行一条）。
 - 改译文后重新 `rawtext apply` 即可；新增硬编码文本重跑 `rawtext extract`（已有译文保留）。
@@ -601,5 +615,5 @@ python pkmn.py batch split
 - 全量校检只剩「术语表规定保留的条目」这类可接受项；风格层按 `style.md` 复查过，
   且没有为凑改动量拆句、加语气词。
 - 插件 `_INTL` 全部进 `SCRIPT_TEXTS.txt` 且已翻；硬编码可见文本 `rawtext check` 0 待翻，
-  映射脚本已安装；索引图片 `_INTL` 保持原文。
+  `*` 模板占位数量与原文一致，映射脚本已安装（含模板与片段兜底）；索引图片 `_INTL` 保持原文。
 - 编译后进游戏实机看一段剧情：像中文、像这个角色说的话，不像翻译。

@@ -389,6 +389,7 @@ def _scan_source(text):
                             i = n if j < 0 else j
                         else:
                             i += 1
+                    buf.append("#{}")          # 保留插值占位，拼模板时变成 *
                     continue
                 if c == '"':
                     end = i + 1
@@ -632,6 +633,9 @@ def _looks_visible(s):
         return False
     if _LOWER_ID_RE.match(st):
         return False
+    # 无空格且含下划线的写法（TV_Scene_Reporter / item_key 这类标识符）不是文案
+    if " " not in st and "_" in st:
+        return False
     eff = _CTRL_RE.sub("", s)
     eff = re.sub(r"%(?:[-+0# ]*\d*(?:\.\d+)?[diouxXeEfgGscp%])", "", eff)
     eff = re.sub(r"\{\d+\}", "", eff).strip()
@@ -687,9 +691,14 @@ def _assign_target(prefix):
                                 "|", "&", ",", "?", ":")):
         return "", ""
     m = re.search(r"([A-Za-z_]\w*)\s*$", lhs)
+    if not m:
+        # 索引赋值：text[i] = [...] / table[key][sub] = "..." → 取容器变量名
+        # （text[i] = ["A","B"] 这类按表格存放的界面文案，靠容器语义名识别）
+        base = re.sub(r"(?:\s*\[[^\]]*\])+\s*$", "", lhs)
+        m = re.search(r"(?:^|[^\w])([@$]?[A-Za-z_]\w*)\s*$", base)
     if not m or m.group(1) in _KEYWORDS:
         return "", ""
-    return m.group(1), op
+    return m.group(1).lstrip("@$"), op
 
 
 def _scope_ranges(mask):
@@ -766,9 +775,9 @@ def _collect_containers(mask, start, end, ctx):
     return cont
 
 
-def _add_hit(out, key, rel, line, reason=""):
+def _add_hit(out, key, rel, line, reason="", tag=""):
     rec = out.setdefault(key, {"files": [], "lines": [], "count": 0,
-                               "reasons": []})
+                               "reasons": [], "tags": []})
     rec["count"] += 1
     if len(rec["files"]) < 8 and rel not in rec["files"]:
         rec["files"].append(rel)
@@ -778,6 +787,10 @@ def _add_hit(out, key, rel, line, reason=""):
     rs = rec.setdefault("reasons", [])
     if r and len(rs) < 8 and r not in rs:
         rs.append(r)
+    if tag:
+        tg = rec.setdefault("tags", [])
+        if tag not in tg and len(tg) < 4:
+            tg.append(tag)
 
 
 def _context_of(mask, depth, rec, containers, ctx):
@@ -871,6 +884,240 @@ def _context_of(mask, depth, rec, containers, ctx):
     return "unmatched", "", {"kind": "other", "name": ""}
 
 
+# ================================================================
+# 拼接句：合成句（模板）/ 片段
+# ================================================================
+_BOUND_RE = re.compile(
+    r'<<=|\+=|\|\|=|<<|(?<![=<>!])=(?!=)|[;,\n(\[{]')
+_TAIL_BOUND_RE = re.compile(
+    r'<<=|\+=|\|\|=|<<|(?<![=<>!])=(?!=)|[;,\n)\]}=]')
+_VARISH_RE = re.compile(r'[A-Za-z0-9_@$]')
+
+
+def _stmt_is_text(seg_mask, containers, ctx):
+    """整条语句（masked 源码）是否属于显示文案上下文。
+
+    覆盖：赋值 / 追加到 UI 变量（含索引赋值 `text[i] = ...`）、
+    `textpos.push(...)` 等 push 到文本容器、可见显示调用参数。
+    """
+    if not seg_mask or not seg_mask.strip():
+        return False
+    m = re.search(r'<<=|\+=|\|\|=|<<|(?<![=<>!~])=(?!=)', seg_mask)
+    if m:
+        tgt, _op = _assign_target(seg_mask[:m.start()] + m.group(0))
+        if tgt and _var_is_text(tgt, containers, ctx)[0]:
+            return True
+    for m2 in re.finditer(
+            r'([@$]?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*[!?]?)*)\s*\.\s*'
+            r'([A-Za-z_]\w*[!?]?)\s*[\( ]', seg_mask):
+        recv, meth = m2.group(1), m2.group(2)
+        if meth.lower() in _PUSH_METHODS:
+            base = recv.split('.')[-1].split('::')[-1].lstrip('@$')
+            if _var_is_text(base, containers, ctx)[0]:
+                return True
+    for m3 in re.finditer(
+            r'([@$]?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*[!?]?)*)\s*\(', seg_mask):
+        callee = m3.group(1)
+        last = _park_callee(callee)
+        if last in _KEYWORDS or last in _CALL_BLOCK_FIRST:
+            continue
+        if _is_visible_callee(callee, ctx)[0]:
+            return True
+    return False
+
+
+def _split_string_chains(recs, mask):
+    """把同一语句里的字符串字面量按「拼接链」分组（逗号/分号/=> 分链）。"""
+    chains, cur = [], []
+    for rec in recs:
+        if cur and re.search(r'[,;:?]|=>', mask[cur[-1]["end"]:rec["start"]]):
+            chains.append(cur)
+            cur = []
+        cur.append(rec)
+    if cur:
+        chains.append(cur)
+    return chains
+
+
+def _interp_to_star(body):
+    """双引号串正文里的 `#{...}` → `*`（拼模板用）。"""
+    out = []
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\" and i + 1 < n:
+            out.append(body[i:i + 2])
+            i += 2
+            continue
+        if c == "#" and i + 1 < n and body[i + 1] == "{":
+            depth, j = 1, i + 2
+            while j < n and depth > 0:
+                if body[j] == "{":
+                    depth += 1
+                elif body[j] == "}":
+                    depth -= 1
+                j += 1
+            out.append("*")
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _lit_of(rec, spans):
+    """字符串字面量的文本；在 `_INTL` 内返回 None（当占位变量）。"""
+    if _in_spans(rec["start"], spans):
+        return None
+    body = rec["body"]
+    if rec["interp"]:
+        body = _interp_to_star(body)
+    if rec["quote"] == '"':
+        return _unescape_double(body)
+    return _unescape_single(body)
+
+
+def _head_has_var(text, mask, stmt_s, first_start):
+    head = mask[stmt_s:first_start]
+    last = None
+    for m in re.finditer(_BOUND_RE, head):
+        last = m
+    hs = stmt_s + (last.end() if last else 0)
+    seg = mask[hs:first_start]
+    return "+" in seg and bool(_VARISH_RE.search(seg))
+
+
+def _tail_has_var(text, mask, last_end, stmt_e):
+    tail = mask[last_end:stmt_e]
+    m = _TAIL_BOUND_RE.search(tail)
+    te = last_end + (m.start() if m else len(tail))
+    seg = mask[last_end:te]
+    return "+" in seg and bool(_VARISH_RE.search(seg))
+
+
+def _chain_template(text, mask, chain, stmt_s, stmt_e, spans):
+    """把一条拼接链拼成「模板/合成句」：字面量保留，变量与插值占 `*`。"""
+    first, last = chain[0], chain[-1]
+    parts = []
+    if _head_has_var(text, mask, stmt_s, first["start"]):
+        parts.append("*")
+    for i, rec in enumerate(chain):
+        lit = _lit_of(rec, spans)
+        parts.append("*" if lit is None else lit)
+        if i + 1 < len(chain):
+            gap = mask[rec["end"]:chain[i + 1]["start"]]
+            if _VARISH_RE.search(gap):
+                parts.append("*")
+    if _tail_has_var(text, mask, last["end"], stmt_e):
+        parts.append("*")
+    tmpl = re.sub(r"\*+", "*", "".join(parts)).strip()
+    if "*" in tmpl.strip("*"):
+        pass
+    return tmpl
+
+
+_CONT_TEXT = (",", "+", "=", "(", "[", "{", ".", "\\", "&&", "||",
+              "and", "or", "?", ":")
+
+
+def _stmt_bounds_text(text, start, end):
+    """按**原始源码**确定语句 [s, e)：字符串里的运算符不算续行。
+
+    `_stmt_bounds` 用遮蔽后的 mask 判断续行，字符串被遮成空格后
+    行尾的 `+ "<br>"` 会变成落单的 `+`，把下一行错误并进来；拼接句
+    判定必须按原文，否则不同语句的字符串会被拼到一起。
+    """
+    n = len(text)
+    ls = text.rfind("\n", 0, start) + 1
+    s = ls
+    for _ in range(10):
+        if s == 0:
+            break
+        prev_end = s - 1
+        pls = text.rfind("\n", 0, prev_end) + 1
+        prev = text[pls:prev_end].strip()
+        if not prev or prev.startswith("#"):
+            break
+        cur_ls = text.rfind("\n", 0, start) + 1
+        if text[cur_ls:start].lstrip().startswith((".", "&.")):
+            s = pls
+            continue
+        if prev.endswith(_CONT_TEXT):
+            s = pls
+            continue
+        break
+    le = text.find("\n", end)
+    e = n if le < 0 else le
+    for _ in range(10):
+        if e >= n:
+            break
+        line_txt = text[text.rfind("\n", 0, e) + 1:e].rstrip()
+        # 行尾是字符串引号时已经写完，不是续行；只有落单运算符才算
+        if line_txt.endswith(_CONT_TEXT) and \
+                not line_txt.endswith(("'", '"')):
+            nxt = text.find("\n", e + 1)
+            e = n if nxt < 0 else nxt
+            continue
+        nxt_start = e + 1
+        if nxt_start < n:
+            nxt_end = text.find("\n", nxt_start)
+            nxt_end = n if nxt_end < 0 else nxt_end
+            if text[nxt_start:nxt_end].lstrip().startswith((".", "&.")):
+                e = nxt_end
+                continue
+        break
+    return s, e
+
+
+def _template_visible(tmpl):
+    """模板 / 合成句是否像玩家可见文案（`*` 视作占位符）。"""
+    if not tmpl or len(tmpl.strip()) < 3:
+        return False
+    if tmpl.count("*") > 3:
+        return False
+    probe = tmpl.replace("*", " ")
+    probe = _CTRL_RE.sub(" ", probe)
+    words = re.findall(r"[A-Za-z][A-Za-z'’\-]*", probe)
+    if not words:
+        return False
+    if len(words) < 2 and len("".join(words)) < 5:
+        return False
+    return _looks_visible(tmpl.replace("*", "x"))
+
+
+def _scan_concat_stmt(text, mask, recs, stmt_s, stmt_e, spans, out, rel):
+    """扫描一条文本上下文语句里的拼接链 → 合成句（tag composite）与片段（tag fragment）。
+
+    返回被链消费掉的字符串起点集合（调用方不再对该字面量做单条判定）。
+    """
+    handled = set()
+    if all(_in_spans(r["start"], spans) for r in recs):
+        return handled
+    line = text.count("\n", 0, recs[0]["start"]) + 1
+    for chain in _split_string_chains(recs, mask):
+        if all(_in_spans(r["start"], spans) for r in chain):
+            continue
+        lits = [_lit_of(r, spans) for r in chain]
+        natural = any(l and len(l.strip()) >= 3 and _looks_visible(l)
+                      for l in lits)
+        if not natural:
+            continue
+        tmpl = _chain_template(text, mask, chain, stmt_s, stmt_e, spans)
+        is_concat = ("*" in tmpl) or len(chain) > 1
+        if not is_concat:
+            continue
+        if _template_visible(tmpl):
+            _add_hit(out, tmpl, rel, line,
+                     "concat:" + ("template" if "*" in tmpl else "literal"),
+                     tag="composite")
+        for r in chain:
+            handled.add(r["start"])
+            lit = _lit_of(r, spans)
+            if lit and "*" not in lit and len(lit.strip()) >= 3 and _looks_visible(lit):
+                _add_hit(out, lit, rel, line, "concat:fragment", tag="fragment")
+    return handled
+
+
 def _add_candidate(sink, key, rel, line, info, text, s, e):
     if sink is None:
         return
@@ -943,8 +1190,34 @@ def scan_text(text, rel, out, rules=None, candidates=None,
     scope_starts = [a for a, _b in scopes]
     envs = [_collect_containers(mask, a, b, ctx) for a, b in scopes]
     hits = 0
+    # ---- 拼接句：文本上下文里的 + / << / 插值链 → 合成句（模板）+ 片段 ----
+    handled = set()
+    groups = {}
+    for rec in strings:
+        s, e = _stmt_bounds_text(text, rec["start"], rec["end"])
+        groups.setdefault((s, e), []).append(rec)
+    for (s, e), recs in groups.items():
+        # @sprites["xxx"] / @window["xxx"] 之类资源键不是文案，不能进拼接链
+        recs = [r for r in recs
+                if not _SPRITE_INDEX_RE.search(
+                    mask[max(0, r["start"] - 60):r["start"]].rstrip())]
+        if not recs:
+            continue
+        recs.sort(key=lambda r: r["start"])
+        seg = mask[s:e]
+        if not (any(r["interp"] for r in recs) or "+" in seg or "<<" in seg):
+            continue
+        idx = bisect.bisect_right(scope_starts, recs[0]["start"]) - 1
+        containers = envs[idx] if 0 <= idx < len(envs) else set()
+        if not _stmt_is_text(seg, containers, ctx):
+            continue
+        handled |= _scan_concat_stmt(text, mask, recs, s, e, spans, out, rel)
+    hits += len(handled)
+
     for rec in strings:
         if rec["interp"]:
+            continue
+        if rec["start"] in handled:
             continue
         if _in_spans(rec["start"], spans):
             continue
@@ -1074,7 +1347,8 @@ def extract(game, include_candidates=False):
         items[k] = prev if prev != k else ""
         meta[k] = {"files": rec["files"], "lines": rec["lines"],
                    "count": rec["count"],
-                   "reasons": rec.get("reasons") or []}
+                   "reasons": rec.get("reasons") or [],
+                   "tags": rec.get("tags") or []}
     prompt = {}
     try:
         prompt = MC.build_prompt(SECTION, list(items))
@@ -1254,6 +1528,16 @@ module RawTextTranslator
 
 _SCRIPT_MID = r'''  }.freeze
 
+  # 片段兜底：整串 / 模板都没命中时，把已知片段替换成中文（按片段长度降序）
+  FRAGMENTS = {
+__FRAGMENTS__
+  }.freeze
+
+  # 合成句（模板）映射：键里的 * 是动态片段占位，先整串精确匹配、再模板、最后片段兜底
+  TEMPLATES = [
+__TEMPLATES__
+  ].freeze
+
   EXTRA = {
   }.freeze
 
@@ -1307,7 +1591,30 @@ _SCRIPT_MID = r'''  }.freeze
       return text if !text.is_a?(String) || text.empty?
       return text if !enabled?
       load_external
-      TABLE[text] || text
+      hit = TABLE[text]
+      return hit if hit
+      return text if text !~ /[A-Za-z]/
+      TEMPLATES.each do |re, dst, lead|
+        m = re.match(text)
+        next if !m
+        caps = m.captures
+        next if caps.any? { |c| c.nil? || c.length > 60 || c.include?(",") || c.include?("\n") }
+        # 以 * 开头的模板：开头捕获通常只是颜色/控制标签（不是整段英文）
+        next if lead && caps[0].length > 24
+        return text.sub(re, dst)
+      end
+      @frag_re ||= {}
+      FRAGMENTS.each do |src, dst|
+        next if !text.include?(src)
+        re = (@frag_re[src] ||= begin
+          s = Regexp.escape(src)
+          s = "(?<![A-Za-z])" + s if src =~ /\A[A-Za-z]/
+          s = s + "(?![A-Za-z])" if src =~ /[A-Za-z]\z/
+          Regexp.new(s)
+        end)
+        text = text.gsub(re) { dst }
+      end
+      text
     end
   end
 end
@@ -1452,13 +1759,52 @@ RawTextTranslatorBoot.install if RawTextTranslatorBoot._has_method?(Object, :pbD
 '''
 
 
-def render_script(table):
-    """table: {原文: 译文} → RawTextTranslator Ruby 源码。"""
+def _template_ruby(src, dst):
+    """合成句模板 → (Ruby 正则源码, Ruby 替换串源码)；`*` 占位数量不一致返回 None。"""
+    n = src.count("*")
+    if n == 0 or dst.count("*") != n:
+        return None
+    parts = src.split("*")
+    dparts = dst.split("*")
+    rexpr = "Regexp.new(" + _ruby_lit(r"\A")
+    for i, p in enumerate(parts):
+        if i:
+            rexpr += ' + "(.+?)"'
+        if p:
+            rexpr += " + Regexp.escape(" + _ruby_lit(p) + ")"
+    rexpr += " + " + _ruby_lit(r"\z") + ", Regexp::MULTILINE)"
+    rep = ""
+    for i, p in enumerate(dparts):
+        if i:
+            rep += "\\" + str(i)
+        rep += p
+    return rexpr, _ruby_lit(rep)
+
+
+def render_script(table, fragments=None, templates=None):
+    """table: {原文: 译文}；fragments: {片段: 译文}；templates: [(模板, 译文), ...]。
+
+    → RawTextTranslator Ruby 源码。translate 顺序：整串精确 TABLE →
+    模板 TEMPLATES → 片段兜底 FRAGMENTS。
+    """
     lines = []
     for src in sorted(table):
         dst = table[src]
         lines.append("    %s => %s,\n" % (_ruby_lit(src), _ruby_lit(dst)))
-    return _SCRIPT_HEAD + "".join(lines) + _SCRIPT_MID
+    frag_lines = []
+    for src in sorted(fragments or {}, key=lambda s: (-len(s), s)):
+        frag_lines.append("    %s => %s,\n" % (
+            _ruby_lit(src), _ruby_lit((fragments or {})[src])))
+    tmpl_lines = []
+    for src, dst in (templates or []):
+        r = _template_ruby(src, dst)
+        if not r:
+            continue
+        tmpl_lines.append("    [%s, %s, %s],\n" % (
+            r[0], r[1], "true" if src.startswith("*") else "false"))
+    mid = _SCRIPT_MID.replace("__FRAGMENTS__", "".join(frag_lines))
+    mid = mid.replace("__TEMPLATES__", "".join(tmpl_lines))
+    return _SCRIPT_HEAD + "".join(lines) + mid
 
 
 def _merge_pending_batches(game, wp, data):
@@ -1600,7 +1946,23 @@ def apply(game):
     if not table:
         return {"ok": False, "error": "工作单里还没有已填译文",
                 "total": len(items), "pending": pending, "merged": merged}
-    source = render_script(table)
+    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    templates = []
+    fragments = {}
+    for k, d in table.items():
+        if "*" in k:
+            if "*" in d and k.count("*") == d.count("*"):
+                lead = k.startswith("*")
+                words = re.findall(r"[A-Za-z][A-Za-z'’\-]*", k[1:]) if lead else []
+                # 以 * 开头的单占位短片段（颜色标签 + 一两个词）只走片段兜底，
+                # 不当整串模板，避免把整段英文当作开头捕获吞掉
+                if not (lead and k.count("*") == 1 and len(words) <= 2):
+                    templates.append((k, d))
+            continue
+        if len(k.strip()) >= 2 and re.search(r"[A-Za-z]", k):
+            fragments[k] = d
+    templates.sort(key=lambda kv: (-len(kv[0]), kv[0]))
+    source = render_script(table, fragments=fragments, templates=templates)
     inst = _install_script(game, source)
     if not inst:
         return {"ok": False, "error": "找不到可写入的脚本位置（既没有 "
@@ -1609,6 +1971,8 @@ def apply(game):
                 "pending": pending, "merged": merged}
     st = {"ok": True, "table": len(table), "total": len(items),
           "pending": pending, "merged": merged,
+          "fragments": len(fragments),
+          "templates": sum(1 for kv in templates if _template_ruby(*kv)),
           "script": inst["targets"][0], "targets": inst["targets"],
           "backups": inst["backups"], "bytes": inst["bytes"],
           "work_json": wp}

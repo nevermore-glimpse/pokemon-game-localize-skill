@@ -516,8 +516,9 @@ def cmd_rawtext_apply(args):
     st = RT.apply(game)
     if not st.get("ok"):
         CM.die(st.get("error") or "映射脚本生成失败")
-    print("映射表 %d 条（工作单共 %d 条，未翻 %d 条）" % (
-        st["table"], st["total"], st["pending"]))
+    print("映射表 %d 条（工作单共 %d 条，未翻 %d 条）；片段兜底 %d 条；合成句模板 %d 条" % (
+        st["table"], st["total"], st["pending"],
+        st.get("fragments") or 0, st.get("templates") or 0))
     if st.get("merged"):
         print("已自动并入未合并批次的译文：%d 条" % st["merged"])
     for t in st.get("targets") or []:

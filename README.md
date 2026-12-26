@@ -10,6 +10,12 @@ v3.0 起：插件 `_INTL` 不再回填插件源码，缺失文案补进 `SCRIPT_
 资源 / 图片索引类 `_INTL` 保持原文；所有临时与备份文件统一放到临时目录
 （`temp*/backups/`、`temp*/staging/`）。
 
+v3.1 起：硬编码文本识别补齐「索引赋值数据表」——`text[i] = ["…", "…"]`、
+`tv_data[i] = [["…", "…"], bitmap, true]` 这类按表存放的整屏/多行台词（变量名不含 UI 词时
+用 `rules.json` 的 `extra_vars` 点名）；拼接句（`+` / `<<` / `#{}` 插值）按「合成句模板 →
+译文」生成映射（`*` 表示动态占位，如 `That Trainer’s name is *.`），整串与模板都没命中时
+用「片段兜底」逐个替换；`RawTextTranslator` 依次查 `TABLE` → `TEMPLATES` → `FRAGMENTS`。
+
 ## 硬性约束
 
 - **译文只能由使用本技能的 agent 模型自己写。** 不得调用任何机翻接口、
