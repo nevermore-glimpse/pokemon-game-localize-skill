@@ -1053,6 +1053,105 @@ def select_compile_files(paths):
     return selected, skipped
 
 
+def _rescue_missing_translations(game_dir, files, out, emit=None):
+    """
+    ★ v3.2 编译安全网：源文件缺 `*_translated.txt` 时，先从已有语言包复用译文。
+
+    已有汉化包（如 Data/chinese.dat）里往往已经翻好了某些段；如果提取/回写
+    环节漏生成了对应的译文文件，直接编译源文件会把这些译文覆盖成原文。
+    这里按「段号 + 键/索引」把旧包里已有的译文回填进一份临时译文文件，
+    再交给正常编译流程；旧包里也没有的条目才保留原文并打印警告。
+    """
+    def say(msg):
+        if emit:
+            emit(msg)
+
+    missing = [p for p in files
+               if not _is_translated_name(os.path.basename(p))]
+    if not missing:
+        return files
+    if not (out and os.path.isfile(out)):
+        for p in missing:
+            say(f"[编译] ⚠ 警告：{os.path.basename(p)} 缺少译文文件，将编译原文！")
+        return files
+    try:
+        # ★ 直接把已有语言包转成 {(kind, id): list/OHash}，与 parse_intl_text
+        #   的输出同构；不走 messages_to_text（老版 dat 里有嵌套 tuple 会让
+        #   文本序列化炸掉）。
+        old_msg = read_messages(out)
+        old_secs = {}
+        for i, msgs in enumerate(old_msg):
+            if i == 0 and isinstance(msgs, list):
+                for j, oh in enumerate(msgs):
+                    if isinstance(oh, OHash):
+                        old_secs[("map", j)] = oh
+            elif isinstance(msgs, OHash):
+                old_secs[(None, i)] = msgs
+            elif isinstance(msgs, list):
+                old_secs[(None, i)] = [
+                    _as_text(x) if isinstance(x, (bytes, bytearray, str)) else None
+                    for x in msgs]
+    except Exception as e:                       # noqa: BLE001
+        log.warning("读取已有语言包以复用译文失败：%s", e)
+        for p in missing:
+            say(f"[编译] ⚠ 警告：{os.path.basename(p)} 缺少译文文件，"
+                f"且无法从已有语言包复用，将编译原文！")
+        return files
+
+    fixed = []
+    miss_set = set(missing)
+    for p in files:
+        if p not in miss_set:
+            fixed.append(p)
+            continue
+        try:
+            with io.open(p, "r", encoding="utf-8", errors="replace",
+                         newline="") as f:
+                secs = parse_intl_text(f.read(), os.path.basename(p),
+                                       trim="rstrip")
+        except Exception as e:                   # noqa: BLE001
+            say(f"[编译] ⚠ 警告：{os.path.basename(p)} 缺少译文文件，"
+                f"解析失败（{e}），将编译原文！")
+            fixed.append(p)
+            continue
+        items, reused = [], 0
+        for key in sorted(secs, key=lambda k: (k[0] is not None, k[1] or 0)):
+            kind, sid = key
+            val = secs[key]
+            ov = old_secs.get(key)
+            new = val
+            if isinstance(val, list) and isinstance(ov, list):
+                new = list(val)
+                for j, cur in enumerate(val):
+                    if j < len(ov) and ov[j] and ov[j] != cur:
+                        new[j] = ov[j]
+                        reused += 1
+            elif isinstance(val, OHash) and isinstance(ov, OHash):
+                omap = {k: v for k, v in ov.pairs}
+                pairs = []
+                for k, cur in val.pairs:
+                    old_v = omap.get(k)
+                    if old_v and old_v != cur:
+                        pairs.append((k, old_v))
+                        reused += 1
+                    else:
+                        pairs.append((k, cur))
+                new = OHash(pairs)
+            secname = (f"Map{sid}" if kind == "map" else str(sid))
+            items.append((secname, new, None))
+        if reused:
+            tmp = TS.staged_tmp(out, game_dir)
+            _write_section_file(tmp, items)
+            say(f"[编译] ⚠ {os.path.basename(p)} 缺少译文文件，"
+                f"已从已有语言包复用 {reused} 条译文")
+            fixed.append(tmp)
+        else:
+            say(f"[编译] ⚠ 警告：{os.path.basename(p)} 缺少译文文件，"
+                f"已有语言包也无对应译文，将编译原文！")
+            fixed.append(p)
+    return fixed
+
+
 def _default_out(game_dir):
     return GS.default_language_file(game_dir)
 
@@ -1158,6 +1257,7 @@ def compile_split(game_dir, paths, emit=None, backup=True, out_paths=None):
                        if f.lower().endswith(".txt"))
         # ★ 只编译译文；源文件没有对应译文时才编译源文件
         files, skipped = select_compile_files(files)
+        files = _rescue_missing_translations(game_dir, files, out, emit=emit)
         if skipped:
             say(f"[编译] {part}：跳过 {len(skipped)} 个文件"
                 f"（已有译文 / 报告 / 润色稿）")
@@ -1259,7 +1359,9 @@ def compile_text(game_dir, input_path, out_path=None, emit=None, backup=True):
         rep["mapinfos"] = mapinfos
         return rep
 
-    files = paths
+    out = out_path or _default_out(game_dir)
+    # ★ v3.2：缺译文文件时先复用已有语言包，禁止静默把汉化覆盖回原文
+    files = _rescue_missing_translations(game_dir, paths, out, emit=emit)
     if len(files) > 1:
         say(f"[编译] 共 {len(files)} 个文本文件，按文件名顺序合并")
 
@@ -1298,7 +1400,6 @@ def compile_text(game_dir, input_path, out_path=None, emit=None, backup=True):
     # 组回「第 0 段是各地图」的结构
     table = _build_table(merged)
 
-    out = out_path or _default_out(game_dir)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     bak = None
     if os.path.isfile(out) and backup:

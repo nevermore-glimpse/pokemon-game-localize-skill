@@ -584,6 +584,47 @@ def _write_translated_of(src_file, cache_path):
         return 0
 
 
+def sync_translated_files(basis, emit=None):
+    """
+    ★ v3.2 补齐「缓存有译文但缺 *_translated.txt」的源文件。
+
+    老游戏的 PBS / Data/*.dat 可能不是标准 Ruby Marshal 或新 PBS 格式，
+    `term_pairs.name_desc_map` 建不出名字↔描述配对表，于是
+    `ABILITY_DESCRIPTIONS` / `ITEM_DESCRIPTIONS` / `MOVE_DESCRIPTIONS`
+    这类文件既不进 `_pair_context`，也不会被 `writeback` 触及；但它们的缓存
+    里可能已有完整译文。若不补出 `*_translated.txt`，compile 会静默回退
+    编译源文件（原文），把已有语言包里的汉化覆盖掉。
+
+    只补「译文文件不存在」的情况，已存在的译文文件不覆盖（幂等）。
+    返回 [(文件名, 行数), ...]。
+    """
+    import commands as C
+    import common as CM
+
+    def say(msg):
+        if emit:
+            emit(msg)
+
+    done = []
+    for d in CM.text_dirs(basis):
+        for src in CM.source_files(d):
+            cache = C.cache_path_for(src)
+            out = C.translated_path_for(src)
+            if not (cache and out and os.path.isfile(cache)):
+                continue
+            if os.path.isfile(out):
+                continue
+            if not _read_cache_data(cache):
+                continue
+            n = _write_translated_of(src, cache)
+            if n:
+                done.append((os.path.basename(out), n))
+    if done:
+        say("[缓存] 补齐 %d 个译文文件：%s" % (
+            len(done), "、".join(name for name, _n in done)))
+    return done
+
+
 def _extract(files, mode, basis, progress=None):
     """
     分流 + 写缓存 + 导出 json（mode = "term" / "sentence"）。

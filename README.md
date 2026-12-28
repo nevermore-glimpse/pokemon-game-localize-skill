@@ -16,6 +16,12 @@ v3.1 起：硬编码文本识别补齐「索引赋值数据表」——`text[i] 
 译文」生成映射（`*` 表示动态占位，如 `That Trainer’s name is *.`），整串与模板都没命中时
 用「片段兜底」逐个替换；`RawTextTranslator` 依次查 `TABLE` → `TEMPLATES` → `FRAGMENTS`。
 
+v3.2 起：修复老游戏（PBS / `Data/*.dat` 非标准格式、名字↔描述配对建不出来）时
+`ABILITY_DESCRIPTIONS` / `ITEM_DESCRIPTIONS` / `MOVE_DESCRIPTIONS` 等描述文件
+缺少 `*_translated.txt`、导致 `compile` 把已有语言包里的译文覆盖回原文的问题——
+`extract` / `writeback` 会从缓存补齐译文文件，`compile` 对仍缺译文文件的段先从已有
+语言包复用译文并打印醒目警告。
+
 ## 硬性约束
 
 - **译文只能由使用本技能的 agent 模型自己写。** 不得调用任何机翻接口、

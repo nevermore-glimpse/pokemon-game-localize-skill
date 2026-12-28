@@ -6,7 +6,7 @@ description: 把 Pokémon Essentials 同人游戏汉化成简体中文的完整�
 description_zh: 宝可梦 Essentials 同人游戏汉化九步流水线，自带术语库、插件本体、字体、风格修复规程与提示词；译文必须由 agent 模型自己写（禁止机翻接口），每轮 800–1000 条；专名必译；需要本机 Python 3.9+。
 agent_created: true
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash
-version: 3.1.0
+version: 3.2.0
 ---
 
 # 宝可梦同人游戏汉化
@@ -492,6 +492,7 @@ python pkmn.py compile
 ```
 
 - 只编译 `*_translated.txt`；没有译文的源文件才回退编译源文件。
+- **v3.2 保护**：`terms extract` / `terms writeback` / `sentences extract` / `sentences writeback` 结束时会从缓存补齐缺失的 `*_translated.txt`（老游戏 PBS/`*.dat` 配对失败时尤其重要，见下方常见坑）；`compile` 遇到仍缺译文文件的段，会先从已有语言包按段号/键复用译文并打印警告，不会静默把已汉化内容覆盖回原文。
 - 新版（v21+）：`messages_chinese_core.dat` + `messages_chinese_game.dat`。
 - 旧版：`Data/Chinese.dat`（按 `Settings::LANGUAGES` 里中文那条定名）。
 - 默认把中文写进 `Settings` 的 `LANGUAGES`（已有中文条目不重复加）。
@@ -603,6 +604,12 @@ python pkmn.py batch split
   必须用修改版 GUI 工具。
 - **语言包编译后游戏没变化**：检查 `Settings::LANGUAGES` 里中文那条的文件名是否与实际 `.dat` 一致；
   旧版必须写 `Chinese.dat`（带后缀），新版写片段 `chinese`。
+- **已有语言包被原文覆盖 / `Text_chinese` 里描述文件是未翻译的**：老游戏（v16 以前或西语版）的
+  `PBS/*.txt` 与 `Data/*.dat` 常不是标准 Ruby Marshal / 新 PBS 格式，`term_pairs.name_desc_map`
+  建不出名字↔描述配对，`ABILITY_DESCRIPTIONS` / `ITEM_DESCRIPTIONS` / `MOVE_DESCRIPTIONS`
+  就不会生成 `*_translated.txt`，`compile` 会回退编译原文。v3.2 起 `extract`/`writeback` 会
+  直接从缓存补齐译文文件，`compile` 也会从已有语言包复用译文并打警告；若仍看到警告，
+  先检查对应 `*_cache.json` 是否有译文，再跑一次 `terms writeback`。
 
 # 质量底线
 

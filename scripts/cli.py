@@ -208,6 +208,8 @@ def cmd_terms_extract(args):
     print("PBS 校验（仅名字+描述配对类）：%d 条，命中 %d，问题 %d → %s" % (
         rep["total"], rep["ok"], rep["issues"],
         os.path.join(CM.reports_dir(game), "term_pairs.md")))
+    # ★ v3.2：配对失败时也要把缓存里已有的描述译文落成 *_translated.txt
+    MC.sync_translated_files(game, emit=print)
     return 0 if not rep["issues"] else 3
 
 
@@ -251,6 +253,7 @@ def cmd_terms_writeback(args):
         st["files"], st["applied"], st["added"], st["updated"],
         st["terms_added"], n_fix))
     print("术语表：%s" % config.TERM_FILE)
+    MC.sync_translated_files(game, emit=print)
     return 0
 
 
@@ -287,6 +290,7 @@ def cmd_sent_extract(args):
     print("\n导出工作单 %d 个；待翻 %d 条；自动命中 %d 条；缓存已有 %d 条" % (
         len(st.get("written") or []), st.get("todo", 0),
         st.get("auto", 0), st.get("cached", 0)))
+    MC.sync_translated_files(game, emit=print)
     return 0
 
 
@@ -296,6 +300,7 @@ def cmd_sent_writeback(args):
     print("回写：%d 个文件 / %d 条；缓存新增 %d、更新 %d；译文 %d 行" % (
         st["files"], st["applied"], st["added"], st["updated"],
         st["file_lines"]))
+    MC.sync_translated_files(game, emit=print)
     return 0
 
 
